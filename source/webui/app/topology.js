@@ -109,19 +109,22 @@ const membersText = (ms) => "Serving nodes: " + (ms.length || "none yet");   // 
     const mid = r === undefined ? [] : Array(Math.max(0, 8 - L.length - R.length)).fill("0");
     return [...L, ...mid, ...R].map((x) => String(parseInt(x || "0", 16))).join(":");
   };
-  // The exporters drawn on a gateway: the ones heard from lately (on any node) whose datagrams came in on one of its addresses, one entry for each,
-  // however many nodes hear it.  The daemon's node status lists every exporter with the addresses it sends to (/api/flow/exporters).
+  // The exporters drawn on a gateway: the ones heard from lately (on any node) by that gateway, one entry for each, however many nodes hear it.
+  // Each node says which of its gateways heard an exporter (gateways in /api/flow/exporters): an anycast address several gateways carry belongs
+  // to the one the datagrams came in on, so the exporter is not drawn on all of them.  A node too old to say is matched by the addresses it sent to.
   function exportersOf(g) {
-    const mine = new Set([g.vip4, g.vip6, ...(g.extra_vips || [])].filter(Boolean).map(addrKey));
+    const mine = new Set([g.vip4, g.vip6, ...(g.more_vip4 || []), ...(g.more_vip6 || []), ...(g.extra_vips || [])].filter(Boolean).map(addrKey));
     const now = Date.now() / 1000, by = new Map();
     for (const e of cv.exp || []) {
+      if (Array.isArray(e.gateways) && !e.gateways.includes(g.group_id)) continue;   // the node says which of its gateways heard it
       const to = (e.to || []).filter((a) => mine.has(addrKey(a)));
       if (!to.length || now - e.last_seen > EXP_SEEN) continue;
       let x = by.get(e.addr);
-      if (!x) { x = { addr: e.addr, name: e.name || "", host: e.host || "", format: e.format || "?", last: 0, first: 0, to: new Set(), nodes: new Set(), records: 0, datagrams: 0, rate: 0 }; by.set(e.addr, x); }
+      if (!x) { x = { addr: e.addr, name: e.name || "", host: e.host || "", format: e.format || "?", last: 0, first: 0, to: new Set(), nodes: new Set(), nodeAddrs: new Set(), records: 0, datagrams: 0, rate: 0 }; by.set(e.addr, x); }
       for (const a of to) x.to.add(a);
       if (!x.host && e.host) x.host = e.host;
       if (e.node) x.nodes.add(e.node);
+      if (e.node_addr) x.nodeAddrs.add(e.node_addr);
       x.last = Math.max(x.last, e.last_seen); x.first = x.first ? Math.min(x.first, e.first_seen) : e.first_seen;
       x.records += e.records || 0; x.datagrams += e.datagrams || 0; x.rate = x.rate || e.sampling_rate || 0;
       if (e.last_seen >= x.last) x.format = e.format || x.format;
@@ -181,7 +184,9 @@ const membersText = (ms) => "Serving nodes: " + (ms.length || "none yet");   // 
     // The filter box: only the exporters whose name, address, format, destination or node holds every word typed are drawn.  Dragging is not offered.
     const flt = parseFilter(state.topoFilter), words = { length: flt.empty ? 0 : 1 };
     const allExps = exportersOf(g);
-    const expMatch = (x) => { const t = [x.host, x.name, x.addr, x.format, [...x.to].join(" "), [...x.nodes].join(" ")].join(" ").toLowerCase(); return flt.match((w) => t.includes(w)); };
+    // a word node=flow2 (* wildcards) keeps the ones a node of that name or cluster address heard; any other word is looked for in the text
+    const nodeIs = (pat) => { const re = new RegExp("^" + pat.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$"); const hostOf = (a) => a.replace(/:\d+$/, "").replace(/^\[(.*)\]$/, "$1"); return (x) => [...x.nodes, ...x.nodeAddrs, ...[...x.nodeAddrs].map(hostOf)].some((n) => re.test(String(n).toLowerCase())); };
+    const expMatch = (x) => { const t = [x.host, x.name, x.addr, x.format, [...x.to].join(" "), [...x.nodes].join(" ")].join(" ").toLowerCase(); return flt.match((w) => (w.startsWith("node=") ? nodeIs(w.slice(5))(x) : t.includes(w))); };
     // Up to DOT_FROM exporters each is a square with its name.  More than that, each is a small square joined to the gateway, and the full-size square
     // comes when the pointer is on it, or when the filter matches it (the matches are drawn full size above the others).
     const DOT_FROM = ((cv.cfg && cv.cfg.settings) || {}).topology_squares_above || DOT_DEFAULT, dotMode = allExps.length > DOT_FROM;

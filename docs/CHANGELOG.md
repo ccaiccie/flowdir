@@ -1,5 +1,39 @@
 # Changelog
 
+## [v58] - 2026-11-28 — an exporter shows only under the gateway it was heard on; node= in the Flows and Topology filters
+
+### Fixed
+- **Topology drew every exporter under every gateway that shares an anycast address.** Several gateways (one per site) may carry the same anycast address, so "sent to 192.0.2.53" did not say which gateway heard it, and the exporter appeared under all of them. The collector now records the interface each datagram arrived on (`IP_PKTINFO`/`IPV6_PKTINFO`), not just the address. Each exporter now carries `gateways`: the gateways this node heard it on in the last 15 minutes. For an anycast address the gateway is chosen in this order: one that holds the address here, then one whose interface (or its `flowdirN.M` virtual-MAC interface) the datagram came in on, then one whose VIP subnet holds the address. Topology draws the exporter only under those gateways. A reply from an older node has no `gateways`, and those exporters are placed as before (`internal/flow/flow_gateways.go`, ported from LogDirector).
+
+### Added
+- **`node=` in the Flows filter, the report API and the MCP flow tools**: only the flows that cluster node received. It takes a node's name or its cluster address (`node=flow2`, `node=10.0.0.2:8444`, `node=10.0.0.2`), `*` wildcards and commas, and works with `AND`, `OR`, `NOT` like the other terms. There is also a `node` URL key and MCP property. A flow record does not carry the node, but each node's store holds only what that node received. So each node first replaces every `node=` term with true or false for itself and simplifies the filter (`internal/flow/flow_node.go`; the shared tree is not changed). A filter that is then true throughout is no filter: the node answers as it would unfiltered, its "everything smaller" entry included. A filter that is then false throughout gets an empty answer from that node. This covers reports, the deduplication round and the one-exporter check.
+- **`node=` in the Topology page's Filter exporters box**: only the exporters a node of that name or cluster address heard (`*` wildcards), with `and`, `or`, `not`. Each exporter entry now also carries `node_addr`, the cluster address of the node that heard it.
+- Help: the Flows filter's `node` term; the Topology filter's `node=`; the anycast placement.
+
+### Compatibility
+- An older node does not know `node=`. It sees an empty term and refuses the query, so it shows up in `node_errors` and never counts its flows wrongly.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- New tests:
+  - `TestFlowGatewaysAnycastSharedBySites` and `TestFlowExportersCarryGateways` (gateway choice, anycast shared by two sites).
+  - `TestFlowNodeTermResolvesPerNode`: names and wildcards; `and`/`or`/`not` simplifying to true, to false and to a remaining term; the caller's tree left unchanged.
+  - `TestFlowNodeURLKeyAndBadValue`.
+- **Two real daemons joined into a cluster**, with real PAM. Both have the host name `vm`, so the cluster address told them apart. Node 1 got NetFlow v5 for 10.1.1.1 → 443/tcp and node 2 got NetFlow v5 for 10.2.2.2 → 53/udp; queries were asked from both nodes, with `--flow-top`:
+  - `node=127.0.0.1:12201` gave only node 1's flow, `node=127.0.0.1:12202` and the URL key `node=` gave only node 2's, and `node=vm` gave both.
+  - `node=*:12202 or port=443` gave both, `not node=*12201` gave node 2's, and `node=nope` and `node=…12201 and port=53` gave nothing.
+  - `node=bad name` was refused with the parser's message.
+  - The Flows page in Chromium (light and dark) gave the same: the rows, tiles and chart followed the filter, and a bad value turned the box red with the reason.
+- **Topology in Chromium (light and dark)**: a gateway on a veth, with NetFlow sent to its VIP. Node 1 held the VIP, so the exporter appeared under it. In the Filter exporters box:
+  - `node=*12201`, `node=127.0.0.1`, `node=vm` and `netflow5 and node=127.0.0.1:12201` kept it.
+  - `node=*12202` and `not node=*12201` hid it.
+  - `node_addr` was present in `/api/flow/exporters` from both nodes.
+- The daemon started on `testdata/v1_config.json`.
+
+### Not verified
+- Anycast placement across two real sites on separate hosts. The two daemons here share one host and cannot both hold one anycast address, so the unit tests cover the anycast choice. No IPv6 in the sandbox, so `IPV6_PKTINFO` was not exercised live.
+- A mixed cluster with a v57 node: that the old node refuses a `node=` query rests on the existing empty-term check, not a live run.
+
 ## [v57] - 2026-11-28 — the Go code is split into packages, and the GUI into one script per page
 
 ### Changed

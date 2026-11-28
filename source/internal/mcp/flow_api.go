@@ -32,7 +32,7 @@ func flowMCPTools() []mcpTool {
 			desc: "What the network carried, from the NetFlow, IPFIX and sFlow the cluster collects: the biggest entries by bytes, packets or flows over a range, grouped by `by`. " +
 				"conversation (pairs of hosts, default), flow (source, destination, protocol and service port), src, dst, host (a host in either role), service (protocol and port), protocol, exporter, " +
 				"interface (an exporter's interfaces, in and out, by ifIndex), src_as, dst_as. Each row has bytes, packets, flows (sampling already applied), share_pct of everything that matched and the average bits per second, with names where known (device, DNS name, service). " +
-				"The answer adds up every node; node_errors names a node that did not answer. Narrow with exporter, host, src, dst, port, proto, interface and as. Hourly rollups answer long ranges and keep only the biggest keys (approximate says so).",
+				"The answer adds up every node; node_errors names a node that did not answer. Narrow with exporter, host, src, dst, port, proto, interface, as and node. Hourly rollups answer long ranges and keep only the biggest keys (approximate says so).",
 			noNode: true,
 			props:  append([]core.McpProp{{Name: "by", Typ: "string", Desc: "Group by: conversation, flow, src, dst, host, service, protocol, exporter, interface, src_as, dst_as.", Enum: flow.FlowGroupings}}, flow.FlowReportProps...),
 			run: func(c *mcpCtx) (any, error) {

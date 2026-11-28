@@ -26,6 +26,9 @@ type FlowFilter struct {
 	Protos    []uint8  `json:"protos,omitempty"`
 	Ifs       []uint32 `json:"ifs,omitempty"` // an interface index, in or out
 	AS        []uint32 `json:"as,omitempty"`  // either side
+	// Nodes: only what these cluster nodes received (names or cluster addresses, * wildcards).  Each node puts in whether it is
+	// one of them before it reads (flow_node.go), so match never sees it.
+	Nodes []string `json:"nodes,omitempty"`
 	// Expr is a filter with AND, OR and NOT (flow_api.go parses it); the flows must match it as well as the lists above.
 	Expr *FlowExpr `json:"expr,omitempty"`
 }
@@ -95,7 +98,7 @@ func (e *FlowExpr) check(depth int, nodes *int) error {
 }
 
 func (f *FlowFilter) empty() bool {
-	return f == nil || len(f.Exporters)+len(f.Hosts)+len(f.Src)+len(f.Dst)+len(f.HostGlobs)+len(f.SrcGlobs)+len(f.DstGlobs)+len(f.Ports)+len(f.Protos)+len(f.Ifs)+len(f.AS) == 0 && f.Expr == nil
+	return f == nil || len(f.Exporters)+len(f.Hosts)+len(f.Src)+len(f.Dst)+len(f.HostGlobs)+len(f.SrcGlobs)+len(f.DstGlobs)+len(f.Ports)+len(f.Protos)+len(f.Ifs)+len(f.AS)+len(f.Nodes) == 0 && f.Expr == nil
 }
 
 func inPrefixes(ps []netip.Prefix, a netip.Addr) bool {

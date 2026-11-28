@@ -267,7 +267,7 @@ func parseUint32s(list string) ([]uint32, error) {
 }
 
 // parseFlowQuery turns the parameters of a request into a query.
-var flowFilterKeys = []string{"exporter", "host", "src", "dst", "port", "proto", "interface", "as"}
+var flowFilterKeys = []string{"exporter", "host", "src", "dst", "port", "proto", "interface", "as", "node"}
 
 // exporterTerm reads exporter=: an exporter's name, an address or a network, several separated by commas.
 func (s *FlowService) exporterTerm(val string) ([]netip.Prefix, error) {
@@ -328,6 +328,8 @@ func (s *FlowService) filterTerm(f *FlowFilter, key, val string) error {
 		f.Ifs, err = parseUint32s(val)
 	case "as":
 		f.AS, err = parseUint32s(val)
+	case "node":
+		f.Nodes, err = parseFlowNodes(val)
 	default:
 		return fmt.Errorf("%s: not a filter (%s)", key, strings.Join(flowFilterKeys, ", "))
 	}
@@ -664,7 +666,8 @@ var FlowReportProps = []core.McpProp{
 	{Name: "proto", Typ: "string", Desc: "Only this protocol: tcp, udp, icmp, gre, esp, ospf ... or a number."},
 	{Name: "interface", Typ: "string", Desc: "Only flows in or out of this interface index (ifIndex), usually together with exporter."},
 	{Name: "as", Typ: "string", Desc: "Only flows from or to this AS number."},
-	{Name: "filter", Typ: "string", Desc: "Wildcards work in host, src and dst: 10.1.1.* (a /24), 10.1.*.* (a /16), *.example.com (DNS names). A filter with AND, OR, NOT (or !) and brackets, added to the filters above: terms are name=value (exporter, host, src, dst, port, proto, interface, as; commas make alternatives; a bare number is a port, any other bare word a host). Example: (src=10.1.0.0/16 OR dst=10.1.0.0/16) AND port=443 AND !host=10.1.1.1."},
+	{Name: "node", Typ: "string", Desc: "Only flows this cluster node received: its name or cluster address, * wildcards (flow2, flow*), comma separated."},
+	{Name: "filter", Typ: "string", Desc: "Wildcards work in host, src and dst: 10.1.1.* (a /24), 10.1.*.* (a /16), *.example.com (DNS names). A filter with AND, OR, NOT (or !) and brackets, added to the filters above: terms are name=value (exporter, host, src, dst, port, proto, interface, as, node; commas make alternatives; a bare number is a port, any other bare word a host). Example: (src=10.1.0.0/16 OR dst=10.1.0.0/16) AND port=443 AND !host=10.1.1.1."},
 	{Name: "dedupe", Typ: "string", Desc: "on or off.  A flow that several exporters report (a path of switches, a switch and a firewall) is counted once, as the exporter that saw most of it reports it; off adds every exporter's report.  Default: the setting flow.dedupe (on).  Not applied when grouping by exporter or interface.", Enum: []string{"on", "off"}},
 }
 

@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"encoding/binary"
 	"net/netip"
 	"syscall"
 )
@@ -21,22 +22,23 @@ func flowListenControl(network, address string, c syscall.RawConn) error {
 	return nil
 }
 
-// pktinfoDst is the destination address in the control messages that came with a datagram (invalid when there is none).
-func pktinfoDst(oob []byte) netip.Addr {
+// pktinfoDst is the destination address in the control messages that came with a datagram (invalid when there is none),
+// and the index of the interface it came in on (0 when not known).
+func pktinfoDst(oob []byte) (netip.Addr, int) {
 	msgs, err := syscall.ParseSocketControlMessage(oob)
 	if err != nil {
-		return netip.Addr{}
+		return netip.Addr{}, 0
 	}
 	for _, m := range msgs {
 		switch {
 		case m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_PKTINFO && len(m.Data) >= 12:
 			// struct in_pktinfo: ifindex (4), the address the route chose (4), the address in the packet header (4)
-			return netip.AddrFrom4([4]byte(m.Data[8:12]))
-		case m.Header.Level == syscall.IPPROTO_IPV6 && m.Header.Type == syscall.IPV6_PKTINFO && len(m.Data) >= 16:
+			return netip.AddrFrom4([4]byte(m.Data[8:12])), int(int32(binary.NativeEndian.Uint32(m.Data[0:4])))
+		case m.Header.Level == syscall.IPPROTO_IPV6 && m.Header.Type == syscall.IPV6_PKTINFO && len(m.Data) >= 20:
 			// struct in6_pktinfo: the address in the packet header (16), ifindex (4)
 			a := netip.AddrFrom16([16]byte(m.Data[0:16]))
-			return a.Unmap()
+			return a.Unmap(), int(int32(binary.NativeEndian.Uint32(m.Data[16:20])))
 		}
 	}
-	return netip.Addr{}
+	return netip.Addr{}, 0
 }

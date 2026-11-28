@@ -41,7 +41,14 @@ type flowExporter struct {
 	Datagrams   uint64
 	Records     uint64
 	Format      string
-	To          map[netip.Addr]time.Time // the local addresses its datagrams were sent to, and when the last one came (a few at most)
+	To          map[FlowDest]time.Time // the local addresses its datagrams were sent to and the interface each came in on, and when the last one came (a few at most)
+}
+
+// FlowDest is a local address an exporter's datagrams were sent to, with the index of the interface they came in on (0 when the
+// kernel did not say).  The interface tells which gateway heard it when several gateways carry the address.
+type FlowDest struct {
+	Addr netip.Addr
+	If   int
 }
 
 // FlowExporterInfo is one exporter in the status.
@@ -55,9 +62,15 @@ type FlowExporterInfo struct {
 	Records   uint64 `json:"records"`
 	Rate      uint32 `json:"sampling_rate,omitempty"`
 	Node      string `json:"node,omitempty"`
+	// NodeAddr is the cluster address of that node (host:port), so node= can name it either way (Topology's filter).
+	NodeAddr string `json:"node_addr,omitempty"`
 	// To is where the exporter sends to: the addresses of this node its datagrams came in on in the last 15 minutes (a gateway's
-	// address, or an anycast one).  The Topology page draws the exporter on the gateway that holds one of them.
+	// address, or an anycast one).
 	To []string `json:"to,omitempty"`
+	// Gateways are the gateways (group numbers) this node heard it on in the last 15 minutes: the Topology page draws it under
+	// those only.  An anycast address carried by several gateways belongs to the one whose interface the datagrams came in on
+	// (flowGatewaysOf).  Never null, so a node that sends it is told from an older one that does not.
+	Gateways []int `json:"gateways"`
 	// Host is the host part of the name the address reverse-looks-up to (sw1 for sw1.example.com): what Topology calls the exporter.  Empty
 	// while it is not known (the lookup runs in the background) or when the address has no name.
 	Host string `json:"host,omitempty"`
@@ -297,7 +310,8 @@ func (s *FlowService) read(pc net.PacketConn) {
 		if err != nil {
 			return // closed
 		}
-		s.handleTo(ap.Addr().Unmap(), pktinfoDst(oob[:oobn]), buf[:n], time.Now())
+		dst, ifx := pktinfoDst(oob[:oobn])
+		s.handleOn(ap.Addr().Unmap(), FlowDest{dst, ifx}, buf[:n], time.Now())
 	}
 }
 
@@ -308,6 +322,11 @@ func (s *FlowService) handle(exp netip.Addr, b []byte, now time.Time) {
 
 // handleTo takes one datagram that came in on the local address dst (invalid when that is not known).
 func (s *FlowService) handleTo(exp, dst netip.Addr, b []byte, now time.Time) {
+	s.handleOn(exp, FlowDest{dst, 0}, b, now)
+}
+
+// handleOn is handleTo with the interface the datagram came in on.
+func (s *FlowService) handleOn(exp netip.Addr, dst FlowDest, b []byte, now time.Time) {
 	defer func() {
 		if r := recover(); r != nil {
 			flowStats.badPackets.Add(1)
@@ -362,7 +381,7 @@ func formatOf(b []byte) string {
 	return "?"
 }
 
-func (s *FlowService) noteExporter(exp, dst netip.Addr, b []byte, recs int, now time.Time) {
+func (s *FlowService) noteExporter(exp netip.Addr, dst FlowDest, b []byte, recs int, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.exporters[exp]
@@ -375,9 +394,9 @@ func (s *FlowService) noteExporter(exp, dst netip.Addr, b []byte, recs int, now 
 		core.Infof("flow: new exporter %s (%s)", exp, formatOf(b))
 	}
 	e.Last, e.Format = now, formatOf(b)
-	if dst.IsValid() {
+	if dst.Addr.IsValid() {
 		if e.To == nil {
-			e.To = map[netip.Addr]time.Time{}
+			e.To = map[FlowDest]time.Time{}
 		}
 		if _, ok := e.To[dst]; ok || len(e.To) < 8 {
 			e.To[dst] = now
@@ -489,17 +508,37 @@ func (s *FlowService) exporterPrefixes(name string) []netip.Prefix {
 
 // Exporters lists what this node has heard from.
 func (s *FlowService) Exporters() []FlowExporterInfo {
-	node := core.SelfHost()
+	node, naddr := core.SelfHost(), ""
+	if s.cl != nil && s.cl.Enabled() {
+		naddr = s.cl.Node.Snapshot().SelfAddr
+	}
+	var dc *core.DaemonConfig
+	if s.sup != nil {
+		dc = s.sup.Config()
+	}
+	gws := newFlowGatewayMap(dc, core.LocalNodeID())
 	s.mu.Lock()
 	out := make([]FlowExporterInfo, 0, len(s.exporters))
 	for a, e := range s.exporters {
-		info := FlowExporterInfo{Addr: a.String(), Format: e.Format, First: e.First.Unix(), Last: e.Last.Unix(), Datagrams: e.Datagrams, Records: e.Records, Node: node}
+		info := FlowExporterInfo{Addr: a.String(), Format: e.Format, First: e.First.Unix(), Last: e.Last.Unix(), Datagrams: e.Datagrams, Records: e.Records, Node: node, NodeAddr: naddr, Gateways: []int{}}
+		seen, gw := map[netip.Addr]bool{}, map[int]bool{}
 		for d, t := range e.To {
-			if time.Since(t) < 15*time.Minute {
-				info.To = append(info.To, d.String())
+			if time.Since(t) >= 15*time.Minute {
+				continue
+			}
+			if !seen[d.Addr] {
+				seen[d.Addr] = true
+				info.To = append(info.To, d.Addr.String())
+			}
+			for _, id := range gws.of(a, d) {
+				gw[id] = true
 			}
 		}
 		sort.Strings(info.To)
+		for id := range gw {
+			info.Gateways = append(info.Gateways, id)
+		}
+		sort.Ints(info.Gateways)
 		out = append(out, info)
 	}
 	s.mu.Unlock()

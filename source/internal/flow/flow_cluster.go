@@ -84,6 +84,23 @@ func handleFlowQuery(rw http.ResponseWriter, r *http.Request, caller cluster.Clu
 		return
 	}
 	var rep flowQueryReply
+	q, here := m.Query, true
+	switch m.Op {
+	case "query", "digest", "exps":
+		if err := m.Query.Validate(); err != nil {
+			core.JsonError(rw, http.StatusBadRequest, err.Error())
+			return
+		}
+		if m.Query, here = FlowSvc.forNode(q); !here { // node= names another node: nothing here (exps: none, and that is known)
+			if m.Op == "exps" {
+				rep.Exps = &flowExps{}
+			}
+			b, _ := json.Marshal(rep)
+			rw.Header().Set("Content-Type", "application/json")
+			rw.Write(b)
+			return
+		}
+	}
 	switch m.Op {
 	case "query":
 		if err := m.Query.Validate(); err != nil {
@@ -210,6 +227,17 @@ type NodeError struct {
 func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQueryReply, errs []NodeError, nodes int) {
 	local := func() flowQueryReply {
 		var r flowQueryReply
+		m := m
+		if m.Op == "query" || m.Op == "digest" || m.Op == "exps" {
+			q, here := s.forNode(m.Query)
+			if !here { // node= names another node: nothing here (exps: none, and that is known)
+				if m.Op == "exps" {
+					r.Exps = &flowExps{}
+				}
+				return r
+			}
+			m.Query = q
+		}
 		switch m.Op {
 		case "query":
 			a := s.Store.Query(m.Query)

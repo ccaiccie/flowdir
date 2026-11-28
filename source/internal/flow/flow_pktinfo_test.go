@@ -35,11 +35,15 @@ func TestDatagramDestinationIsReported(t *testing.T) {
 			t.Errorf("%s: read %d %v", c.network, n, err)
 			continue
 		}
-		if got := pktinfoDst(oob[:oobn]); got != netip.MustParseAddr(c.to) {
-			t.Errorf("%s: destination %v, want %s", c.network, got, c.to)
+		lo, _ := net.InterfaceByName("lo")
+		if got, ifx := pktinfoDst(oob[:oobn]); got != netip.MustParseAddr(c.to) || (lo != nil && ifx != lo.Index) {
+			t.Errorf("%s: destination %v on interface %d, want %s on lo", c.network, got, ifx, c.to)
 		}
 	}
-	if pktinfoDst(nil).IsValid() || pktinfoDst([]byte{1, 2, 3}).IsValid() {
+	if a, _ := pktinfoDst(nil); a.IsValid() {
+		t.Error("a destination from nothing")
+	}
+	if a, _ := pktinfoDst([]byte{1, 2, 3}); a.IsValid() {
 		t.Error("a destination from nothing")
 	}
 }
@@ -49,16 +53,16 @@ func TestExporterRemembersWhereItSends(t *testing.T) {
 	s.exporters = map[netip.Addr]*flowExporter{}
 	exp := netip.MustParseAddr("192.0.2.7")
 	now := time.Now()
-	s.noteExporter(exp, netip.MustParseAddr("10.9.9.1"), []byte{0, 9, 0, 0}, 1, now)
-	s.noteExporter(exp, netip.MustParseAddr("10.9.9.2"), []byte{0, 9, 0, 0}, 1, now)
-	s.noteExporter(exp, netip.Addr{}, []byte{0, 9, 0, 0}, 1, now) // not known: nothing added
+	s.noteExporter(exp, FlowDest{netip.MustParseAddr("10.9.9.1"), 0}, []byte{0, 9, 0, 0}, 1, now)
+	s.noteExporter(exp, FlowDest{netip.MustParseAddr("10.9.9.2"), 0}, []byte{0, 9, 0, 0}, 1, now)
+	s.noteExporter(exp, FlowDest{}, []byte{0, 9, 0, 0}, 1, now) // not known: nothing added
 	got := s.Exporters()
 	if len(got) != 1 || len(got[0].To) != 2 || got[0].To[0] != "10.9.9.1" || got[0].To[1] != "10.9.9.2" {
 		t.Fatalf("exporters: %+v", got)
 	}
 	// an old destination is not reported
 	s.mu.Lock()
-	s.exporters[exp].To[netip.MustParseAddr("10.9.9.1")] = now.Add(-time.Hour)
+	s.exporters[exp].To[FlowDest{netip.MustParseAddr("10.9.9.1"), 0}] = now.Add(-time.Hour)
 	s.mu.Unlock()
 	if got := s.Exporters(); len(got[0].To) != 1 || got[0].To[0] != "10.9.9.2" {
 		t.Errorf("an hour-old destination is still reported: %+v", got[0].To)
@@ -69,8 +73,8 @@ func TestExporterHostIsTheFirstLabelOfItsReverseName(t *testing.T) {
 	s := newTestFlowSvc()
 	s.exporters = map[netip.Addr]*flowExporter{}
 	a, b := netip.MustParseAddr("192.168.5.1"), netip.MustParseAddr("192.168.5.2")
-	s.noteExporter(a, netip.Addr{}, []byte{0, 9, 0, 0}, 1, time.Now())
-	s.noteExporter(b, netip.Addr{}, []byte{0, 9, 0, 0}, 1, time.Now())
+	s.noteExporter(a, FlowDest{}, []byte{0, 9, 0, 0}, 1, time.Now())
+	s.noteExporter(b, FlowDest{}, []byte{0, 9, 0, 0}, 1, time.Now())
 	s.Dns.mu.Lock()
 	s.Dns.m[a] = dnsEnt{"Sw1.Example.com.", time.Now(), 0}
 	s.Dns.m[b] = dnsEnt{"", time.Now(), 0} // looked up: no name
