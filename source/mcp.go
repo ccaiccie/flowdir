@@ -644,7 +644,25 @@ func (c *mcpCtx) peers() []PeerView {
 			return p
 		}
 	}
-	return []PeerView{{Self: true, Hostname: selfHost(), Reachable: true}}
+	return []PeerView{c.standalonePeer()}
+}
+
+// standalonePeer is this node when it is not in a cluster: the primary of a cluster of one, paused or updating as it is.
+// It has no cluster address.
+func (c *mcpCtx) standalonePeer() PeerView {
+	m := c.w.mg
+	p := PeerView{Self: true, Reachable: true, Hostname: selfHost(), Role: RolePrimary, IsPrimary: true, Version: version()}
+	if m.pausedFn != nil {
+		p.NodePaused = m.pausedFn()
+	} else if sup := c.w.status.sup; sup != nil {
+		if dc := sup.config(); dc != nil {
+			p.NodePaused = dc.NodePaused
+		}
+	}
+	if m.upd != nil {
+		p.Updating, p.UpdateFailed = m.upd.Busy(), m.upd.FailedFor()
+	}
+	return p
 }
 
 // node turns the node argument (an address, a host name, "this") into the cluster address to relay to, or "" for this node.
@@ -870,12 +888,20 @@ var mcpTools []mcpTool
 func init() {
 	mcpTools = []mcpTool{
 		{name: "list_nodes", title: "List the nodes", noNode: true,
-			desc: "The cluster: every node with its address, host name, role (primary or replica), whether it is reachable, paused, its version and update state.",
+			desc: "The cluster: every node with its host name (name), cluster address (addr; absent on a node that is not in a cluster, which is then the only node and the primary), role (primary or replica, and primary true or false), whether it is reachable, paused, its version and update state.",
 			run: func(c *mcpCtx) (any, error) {
 				var out []map[string]any
 				for _, p := range c.peers() {
-					out = append(out, map[string]any{"name": p.Hostname, "addr": p.Addr, "this_node": p.Self, "reachable": p.Reachable || p.Self,
-						"primary": p.IsPrimary, "paused": p.NodePaused, "version": firstNonEmpty(p.Version, version()), "updating": p.Updating, "update_failed": p.UpdateFailed})
+					role := RoleReplica
+					if p.IsPrimary {
+						role = RolePrimary
+					}
+					n := map[string]any{"name": p.Hostname, "this_node": p.Self, "reachable": p.Reachable || p.Self, "role": role,
+						"primary": p.IsPrimary, "paused": p.NodePaused, "version": firstNonEmpty(p.Version, version()), "updating": p.Updating, "update_failed": p.UpdateFailed}
+					if p.Addr != "" {
+						n["addr"] = p.Addr
+					}
+					out = append(out, n)
 				}
 				return out, nil
 			}},

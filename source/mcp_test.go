@@ -202,3 +202,36 @@ func requireGateTools(t *testing.T, post func(string, ...string) (int, map[strin
 		}
 	}
 }
+
+// A node that is not in a cluster is the primary of a cluster of one: list_nodes must say so, show its pause as
+// get_topology does, and give no empty cluster address.
+func TestMCPListNodesStandalone(t *testing.T) {
+	e, post := mcpEnv(t, "127.0.0.0/8")
+	nodes := func() []map[string]any {
+		_, m := post(mcpCall("list_nodes", `{}`))
+		txt, isErr := toolResult(t, m)
+		var out []map[string]any
+		if isErr || json.Unmarshal([]byte(txt), &out) != nil || len(out) != 1 {
+			t.Fatalf("list_nodes: %v %s", isErr, txt)
+		}
+		return out
+	}
+	n := nodes()[0]
+	if n["primary"] != true || n["role"] != "primary" || n["this_node"] != true || n["paused"] != false || n["version"] != version() {
+		t.Fatalf("standalone node: %v", n)
+	}
+	if _, has := n["addr"]; has {
+		t.Fatalf("a node with no cluster has no cluster address: %v", n)
+	}
+	sup := e.ws.status.sup
+	sup.mu.Lock()
+	sup.dc.NodePaused = true
+	sup.mu.Unlock()
+	if n = nodes()[0]; n["paused"] != true || n["primary"] != true {
+		t.Fatalf("paused standalone node: %v", n)
+	}
+	_, m := post(mcpCall("get_topology", `{}`))
+	if txt, _ := toolResult(t, m); !strings.Contains(txt, `"node_paused":true`) || !strings.Contains(txt, `"role":"primary"`) {
+		t.Fatalf("get_topology disagrees: %s", txt)
+	}
+}

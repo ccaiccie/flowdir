@@ -1,5 +1,24 @@
 # Changelog
 
+## [v55] - 2026-11-28 — MCP: list_nodes on a node with no cluster
+
+### Fixed
+- **`list_nodes` on a node that is not in a cluster** said `primary: false`, `paused: false` and `addr: ""`, while `get_topology` called the same node the primary and showed it paused. The MCP layer built that node with only its name filled in (`mcpCtx.peers`, `mcp.go`). It now reports it as the primary of a cluster of one (`role: "primary"`, `primary: true`), with its real pause (Operate ▸ Node) and update state, and no `addr` (it has no cluster address). In a cluster nothing changes.
+
+### Changed
+- `list_nodes` gives each node a `role` (`primary` or `replica`), as its description already said; `primary` stays for callers that read it. `addr` is left out for a node that is not in a cluster; the description says so.
+
+### Added
+- `TestMCPListNodesStandalone`: primary, role, no `addr`, and a pause seen as `get_topology` sees it. It fails on v54.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64 (cross builds use the PAM stub; only amd64 is built with PAM).
+- `initialize`, `tools/list` and every tool's `tools/call` were read through the test server before and after the change, for read-only and read-write callers.
+
+### Not verified
+- `list_nodes` in a real multi-node cluster (no live daemons run; the cluster path is unchanged and covered by the existing tests).
+- No GUI change; not opened in a browser.
+
 ## [v54] - 2026-11-26 — BGP: AS Prepend from 0 to 8, and BFD on or off
 
 ### Changed
