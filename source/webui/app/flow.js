@@ -1,0 +1,283 @@
+"use strict";
+// FlowDirector web GUI: the flow page.
+
+// ── Flow, Monitor  (CLI: --flow, --flow-top; API: GET /api/flow/report) ──────────
+// Where the traffic goes: a stacked chart of the biggest talkers over time, the ranked list under it (click an address, a service
+// or an exporter to look at just that), and the exporters that are sending.  The numbers come from the whole cluster; each report
+// is one call to /api/flow/report (flow_api.go).
+VIEWS.flow = (() => {
+  const SVGNS = "http://www.w3.org/2000/svg";
+  const sv = (tag, attrs, ...kids) => {
+    const el = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v);
+    }
+    for (const kid of kids.flat(Infinity)) if (kid != null) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    return el;
+  };
+  const RANGES = [["15m", "15 Min"], ["1h", "1 Hour"], ["6h", "6 Hours"], ["1d", "1 Day"], ["7d", "7 Days"], ["30d", "30 Days"], ["90d", "90 Days"], ["all", "All"]];
+  const BYS = [["conversation", "Conversations"], ["host", "Hosts"], ["src", "Sources"], ["dst", "Destinations"], ["service", "Services"], ["protocol", "Protocols"],
+    ["flow", "Flows"], ["exporter", "Exporters"], ["interface", "Interfaces"]];
+  const METRICS = [["bytes", "Bytes"], ["packets", "Packets"], ["flows", "Flows"]];
+  const NEXT = { host: "conversation", src: "dst", dst: "src", conversation: "service", service: "host", protocol: "service", exporter: "host", interface: "host" };
+  const TOP = 8;   // the groups the chart draws; the rest of the traffic is "Other"
+  const REFRESH_MS = 15000;
+  // what the page keeps when it is left and come back to
+  const kept = { range: "15m", by: "conversation", metric: "bytes", filter: "" };
+
+  const bytes = (v) => { let f = Number(v) || 0; for (const u of ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]) { if (f < 1024 || u === "PiB") return (u === "B" ? f : f.toFixed(f < 10 ? 2 : 1)) + " " + u; f /= 1024; } return ""; };
+  const bits = (v) => (v >= 1e9 ? (v / 1e9).toFixed(2) + " Gb/s" : v >= 1e6 ? (v / 1e6).toFixed(v >= 1e8 ? 0 : 2) + " Mb/s" : v >= 1e3 ? (v / 1e3).toFixed(v >= 1e5 ? 0 : 1) + " kb/s" : Math.round(v) + " b/s");
+  const plain = (v, unit) => (v >= 1e6 ? (v / 1e6).toFixed(2) + " M" : v >= 1e3 ? (v / 1e3).toFixed(v >= 1e5 ? 0 : 1) + " k" : (v < 10 && v > 0 ? v.toFixed(1) : Math.round(v)) + " ") + unit;
+  const count = (v) => (Number(v) || 0).toLocaleString();
+  const niceMax = (v) => {
+    if (v <= 0) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+    return 10 * p;
+  };
+  const stamp = (sec, long) => {
+    const d = new Date(sec * 1000);
+    const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    return long ? d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hm : hm;
+  };
+  const ago = (u) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - u)); return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 172800 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+  const metricOf = (r) => (kept.metric === "packets" ? r.packets : kept.metric === "flows" ? r.flows : r.bytes);
+  const metricText = (v) => (kept.metric === "bytes" ? bytes(v) : count(v));
+  const rateUnit = () => (kept.metric === "bytes" ? "b/s" : kept.metric === "packets" ? "pkt/s" : "flows/s");
+  const rateText = (v) => (kept.metric === "bytes" ? bits(v) : plain(v, rateUnit()));
+  const rowId = (g) => JSON.stringify(Object.keys(g || {}).sort().map((k) => [k, g[k]]));
+
+  let tiles, chartBox, tableBox, rangeSel, metricSel, bySel, filterIn;
+  let lastAt = 0, seq = 0, exporters = [];
+
+  // a click adds a term to the filter (AND), and moves to the next level down
+  function setFilters(next, by) {
+    const term = Object.entries(next).map(([k, v]) => k + "=" + v).join(" AND ");
+    const cur = kept.filter.trim();
+    kept.filter = cur ? (/\b(or|\|\|)\b/i.test(cur) ? "(" + cur + ") AND " : cur + " AND ") + term : term;
+    filterIn.value = kept.filter;
+    if (by) { kept.by = by; bySel.value = by; }
+    load();
+  }
+  // a click on an address, a service or an exporter: look at just that, and at the next level down
+  const drill = (next) => setFilters(next, NEXT[kept.by]);
+
+  function addr(row, key, filter) {
+    const a = row.group[key], nm = (row.names || {})[key];
+    return h("span", { class: "qaddr", oncontextmenu: rowMenu(netToolMenu(a)) }, h("button", { type: "button", class: "qlink mono", title: "Only " + a + " (right-click: Ping, Traceroute, Scan, Lookup, Whois)", onclick: () => drill({ [filter || "host"]: a }) }, a), nm ? h("span", { class: "muted small qname2", title: nm }, nm) : null);
+  }
+  const svcName = (row) => (row.names && row.names.port) || row.group.port;
+  function label(row) {
+    const g = row.group, n = row.names || {};
+    switch (kept.by) {
+      case "conversation": return h("span", { class: "qconv" }, addr(row, "a"), h("span", { class: "muted" }, " ↔ "), addr(row, "b"));
+      case "host": return addr(row, "host");
+      case "src": return addr(row, "src", "src");
+      case "dst": return addr(row, "dst", "dst");
+      case "flow": return h("span", {}, addr(row, "src", "src"), h("span", { class: "muted" }, " → "), addr(row, "dst", "dst"), h("span", { class: "muted small" }, "  " + (n.proto || g.proto) + "/" + svcName(row)));
+      case "service": return h("button", { type: "button", class: "qlink", title: "Only this service", onclick: () => drill({ port: g.port, proto: g.proto }) }, svcName(row) + " ", h("span", { class: "muted small" }, (n.proto || g.proto) + "/" + g.port));
+      case "protocol": return h("button", { type: "button", class: "qlink", title: "Only this protocol", onclick: () => drill({ proto: g.proto }) }, n.proto || g.proto);
+      case "exporter": return h("button", { type: "button", class: "qlink", title: "Only this exporter", onclick: () => drill({ exporter: g.exporter }) }, n.exporter || g.exporter, n.exporter ? h("span", { class: "muted small mono" }, " " + g.exporter) : null);
+      case "interface": return h("button", { type: "button", class: "qlink", title: "Only this interface", onclick: () => drill({ exporter: g.exporter, interface: g.ifindex }) }, (n.exporter || g.exporter) + " ", h("span", { class: "muted small" }, (n.interface || "if " + g.ifindex) + " " + g.direction));
+      default: return h("button", { type: "button", class: "qlink", title: "Only this AS", onclick: () => drill({ as: g.as }) }, "AS " + g.as);
+    }
+  }
+  const labelText = (row) => {
+    const g = row.group, n = row.names || {};
+    switch (kept.by) {
+      case "conversation": return g.a + " ↔ " + g.b;
+      case "flow": return g.src + " → " + g.dst + " " + (n.proto || g.proto) + "/" + svcName(row);
+      case "service": return svcName(row) + " " + (n.proto || g.proto) + "/" + g.port;
+      case "protocol": return n.proto || g.proto;
+      case "exporter": return n.exporter || g.exporter;
+      case "interface": return (n.exporter || g.exporter) + " " + (n.interface || "if " + g.ifindex) + " " + g.direction;
+      case "src_as": case "dst_as": return "AS " + g.as;
+      default: return g[kept.by] || "";
+    }
+  };
+
+  // ── the chart: the biggest groups stacked, everything else grey on top ──
+  function chart(r, rows) {
+    const step = r.step_sec || 60;
+    const tot = (r.series || []).find((s) => !s.group);
+    const t0 = Math.floor(r.from / step) * step;
+    if (!tot || !(tot.points || []).length) return h("div", { class: "empty" }, "No flows in this range.");
+    // The axis ends at the last time slot that has data, and never on the slot still being filled (the current minute, hour …):
+    // slots after the data, or half done, would draw as a fall to zero that never happened.
+    const lastT = Math.max(...tot.points.map((p) => p.t));
+    const ts = [];
+    for (let t = t0, now = Date.now() / 1000; t <= lastT && t + step <= now; t += step) ts.push(t);
+    if (ts.length < 2) return h("div", { class: "empty" }, "Not enough data yet to draw a chart.");
+    const idx = new Map(ts.map((t, i) => [t, i]));
+    const val = (p) => (kept.metric === "packets" ? p.packets : kept.metric === "flows" ? p.flows : p.bytes * 8) / step;
+    const fill0 = () => new Array(ts.length).fill(0);
+    const totalV = fill0();
+    for (const p of (tot.points || [])) { const i = idx.get(p.t); if (i != null) totalV[i] = val(p); }
+    const layers = rows.slice(0, TOP).map((row, k) => {
+      const v = fill0();
+      const s = (r.series || []).find((x) => x.group && rowId(x.group) === rowId(row.group));
+      if (s) for (const p of (s.points || [])) { const i = idx.get(p.t); if (i != null) v[i] = val(p); }
+      return { text: labelText(row), cls: "t" + (k + 1), v };
+    });
+    const rest = totalV.map((t, i) => Math.max(0, t - layers.reduce((a, l) => a + l.v[i], 0)));
+    if (rest.some((x) => x > 0)) layers.push({ text: "Other", cls: "t-other", v: rest });
+    const top = totalV.map((_, i) => layers.reduce((a, l) => a + l.v[i], 0));
+    const max = niceMax(Math.max(...top));
+    const W = Math.max(480, Math.round((chartBox.clientWidth || 794) - 34)), H = 250, L = axisMargin([0, 1, 2, 3, 4].map((g) => rateText((max * g) / 4)), 62), R = 12, T = 12, B = 28, pw = W - L - R, ph = H - T - B, n = ts.length;
+    const x = (i) => L + (pw * i) / (n - 1);
+    const y = (v) => T + ph - (ph * Math.min(v, max)) / max;
+    const svg = sv("svg", { class: "qchart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Traffic over time" });
+    for (let g = 0; g <= 4; g++) {
+      const v = (max * g) / 4;
+      svg.append(sv("line", { class: "qgrid", x1: L, x2: W - R, y1: y(v), y2: y(v) }), sv("text", { class: "qax", x: L - 6, y: y(v) + 4, "text-anchor": "end" }, rateText(v)));
+    }
+    const long = r.to - r.from > 20 * 3600;
+    // Labels sit on round clock times (every 2 minutes, 10 minutes, 3 hours, a day …), at most eight, so the gap between neighbours is always the same.
+    const NICE = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800].filter((v) => v >= step && v % step === 0);
+    const iv = NICE.find((v) => (ts[n - 1] - ts[0]) / v <= 7) || NICE[NICE.length - 1] || step;
+    let tickAt = [];
+    for (let i = 0; i < n; i++) { const d = new Date(ts[i] * 1000); if (((d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) % iv === 0) && (iv < 86400 || (d.getHours() === 0 && d.getMinutes() === 0))) tickAt.push(i); }
+    if (tickAt.length < 2) tickAt = [0, n - 1];
+    for (const i of tickAt) {
+      const xi = x(i);
+      svg.append(sv("text", { class: "qax", x: xi, y: H - 8, "text-anchor": xi < L + 22 ? "start" : xi > W - R - 22 ? "end" : "middle" }, stamp(ts[i], long)));
+    }
+    // each layer is the band between the layers below it and itself
+    let below = fill0();
+    for (const l of layers) {
+      const upper = below.map((b, i) => b + l.v[i]);
+      let d = "M" + x(0).toFixed(1) + "," + y(upper[0]).toFixed(1);
+      for (let i = 1; i < n; i++) d += "L" + x(i).toFixed(1) + "," + y(upper[i]).toFixed(1);
+      for (let i = n - 1; i >= 0; i--) d += "L" + x(i).toFixed(1) + "," + y(below[i]).toFixed(1);
+      svg.append(sv("path", { class: "qarea " + l.cls, d: d + "Z" }));
+      below = upper;
+    }
+    const cross = sv("line", { class: "qcross hidden", y1: T, y2: T + ph });
+    const tip = sv("g", { class: "qtip hidden" });
+    const rowsN = layers.length + 1;
+    const tipBg = sv("rect", { class: "qtipbg", rx: 6, width: 330, height: 26 + 17 * rowsN });
+    const tipHead = sv("text", { class: "qtiph", x: 10, y: 17 });
+    const tipRows = layers.map((l, k) => sv("g", { transform: `translate(10 ${36 + 17 * k})` }, sv("rect", { class: l.cls + " sw", width: 10, height: 10, y: -9, rx: 2 }), sv("text", { class: "qtipt", x: 16, y: 0 }, "")));
+    const tipTotal = sv("text", { class: "qtiph", x: 10, y: 36 + 17 * layers.length }, "");
+    tip.append(tipBg, tipHead, ...tipRows, tipTotal);
+    const hit = sv("rect", { class: "qhit", x: L, y: T, width: pw, height: ph,
+      onmousemove: (e) => {
+        const b = svg.getBoundingClientRect();
+        const px = ((e.clientX - b.left) / b.width) * W;
+        const i = Math.max(0, Math.min(n - 1, Math.round(((px - L) / pw) * (n - 1))));
+        cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.classList.remove("hidden");
+        tipHead.textContent = new Date(ts[i] * 1000).toLocaleString();
+        layers.forEach((l, k) => { tipRows[k].lastChild.textContent = (l.text.length > 34 ? l.text.slice(0, 33) + "…" : l.text) + ": " + rateText(l.v[i]); });
+        tipTotal.textContent = "Total: " + rateText(top[i]);
+        const tx = x(i) > W / 2 ? x(i) - 340 : x(i) + 12;
+        tip.setAttribute("transform", `translate(${tx} ${T + 6})`); tip.classList.remove("hidden");
+      },
+      onmouseleave: () => { cross.classList.add("hidden"); tip.classList.add("hidden"); } });
+    if (hoverOn) svg.append(cross, hit, tip);   // Configure ▸ Settings ▸ General ▸ Flow ▸ Chart mouseover
+    const csv = () => [["Time (UTC)", ...layers.map((l) => l.text + " (" + rateUnit() + ")"), "Total (" + rateUnit() + ")"],
+      ...ts.map((t, i) => [csvIso(t), ...layers.map((l) => csvNum(l.v[i])), csvNum(top[i])])];
+    return { svg, csv };
+  }
+
+  let lastR = null, lastW = 0, hoverOn = true, hoverAt = 0;
+  function draw(r) {
+    lastR = r; lastW = chartBox.clientWidth;
+    const rows = r.rows || [];
+    const t = r.total;
+    const secs = Math.max(1, r.to - r.from);
+    const live = exporters.filter((e) => e.last_seen >= r.from);
+    const tile = (cls, label, value, sub) => h("div", { class: "qtile " + cls }, h("div", { class: "qv" }, value), h("div", { class: "qs" }, sub || " "), h("div", { class: "ql" }, label));
+    clear(tiles).append(
+      tile("t1", "Traffic", bytes(t.bytes), bits((t.bytes * 8) / secs) + " average"),
+      tile("t2", "Packets", count(t.packets), plain(t.packets / secs, "pkt/s") + " average"),
+      tile("t3", "Flows", count(t.flows), r.deduplicated ? "each counted once" : "every exporter's"),
+      tile("t4", "Exporters", String(new Set(live.map((e) => e.addr)).size), "sent in this range"));
+    const c = chart(r, rows);
+    const head = (title, extra, csv, mid) => h("header", { class: "bar" }, h("h2", {}, tc(title)), extra, h("span", { class: "grow" }), mid || null, mid ? h("span", { class: "grow" }) : null, csv ? csvButton(title, csv) : null);
+    const note = r.note ? h("span", { class: "muted small", title: r.note }, "ⓘ") : null;
+    clear(chartBox).append(h("div", { class: "card" }, head("Traffic over time", note, c.csv),
+      h("div", { class: "body" }, c.csv ? c.svg : c)));
+    const nodeErr = (r.node_errors || []).length ? h("span", { class: "bad-text small", title: r.node_errors.map((e) => e.node + ": " + e.error).join("\n") }, " " + r.node_errors.length + " of " + r.nodes + " nodes did not answer") : null;
+    const byName = (BYS.find(([id]) => id === kept.by) || [, ""])[1];
+    // a conversation is two addresses: two columns, so the addresses line up row under row (one column let the second start wherever the first ended)
+    const conv = kept.by === "conversation";
+    const csvRows = () => [[...(conv ? ["Host A", "Host B"] : [byName]), "Bytes", "Packets", "Flows", "Share (%)", "Average (bits/s)"],
+      ...rows.map((x) => [...(conv ? [x.group.a, x.group.b] : [labelText(x)]), x.bytes, x.packets, x.flows, csvNum(x.share_pct), csvNum(x.avg_bits_per_sec)])];
+    const body = rows.length
+      ? h("div", { class: "scroll" }, h("table", { class: "qflows" },
+        h("thead", {}, h("tr", {}, h("th", {}, ""), ...(conv ? [h("th", {}, "Host A"), h("th", {}, "Host B")] : [h("th", {}, byName)]), h("th", { class: "num" }, "Bytes"), h("th", {}, "Share"), h("th", { class: "num" }, "Average"), h("th", { class: "num" }, "Packets"), h("th", { class: "num" }, "Flows"))),
+        h("tbody", {}, rows.map((x, k) => {
+          const share = h("span", { class: "qshare " + (k < TOP ? "t" + (k + 1) : "t-other") }, h("span", { class: "qfill" }));
+          share.firstChild.style.width = Math.max(0, Math.min(100, x.share_pct || 0)) + "%";
+          return h("tr", {}, h("td", {}, h("span", { class: "sw " + (k < TOP ? "t" + (k + 1) : "t-other") })),
+            ...(conv ? [h("td", {}, addr(x, "a")), h("td", {}, addr(x, "b"))] : [h("td", {}, label(x))]),
+            h("td", { class: "num" }, bytes(x.bytes)), h("td", { class: "qsharec" }, share, h("span", { class: "small" }, " " + (x.share_pct || 0).toFixed(1) + "%")),
+            h("td", { class: "num" }, bits(x.avg_bits_per_sec || 0)), h("td", { class: "num" }, count(x.packets)), h("td", { class: "num" }, count(x.flows)));
+        }),
+        r.other ? h("tr", { class: "muted" }, h("td", {}, h("span", { class: "sw t-other" })), h("td", { colspan: conv ? "2" : null }, "Everything smaller"), h("td", { class: "num" }, bytes(r.other.bytes)), h("td", {}, ""), h("td", {}, ""), h("td", { class: "num" }, count(r.other.packets)), h("td", { class: "num" }, count(r.other.flows))) : null)))
+      : h("div", { class: "empty" }, "No flows in this range.");
+    // the filter box lives in this card's header, which is built again on every report: keep the cursor where it was
+    const typingNow = document.activeElement === filterIn, at0 = filterIn.selectionStart, at1 = filterIn.selectionEnd;
+    clear(tableBox).append(h("div", { class: "card" }, head("Top " + byName, nodeErr, rows.length ? csvRows : null, h("span", { class: "qfiltbox" }, filterIn)), h("div", { class: "body flush" }, body)));
+    if (typingNow) { filterIn.focus(); try { filterIn.setSelectionRange(at0, at1); } catch (_) { /* not a text box */ } }
+  }
+
+  async function load() {
+    const my = ++seq;
+    if (Date.now() - hoverAt > 60000) {   // settings.flow.chart_hover, read again a minute after it was last read
+      hoverAt = Date.now();
+      try { hoverOn = (((((await api("GET", "/api/config")).config || {}).settings || {}).flow || {}).chart_hover) !== false; } catch (_) { /* it stays as it was */ }
+    }
+    const p = new URLSearchParams({ by: kept.by, metric: kept.metric, range: kept.range, limit: "20", series: "1" });
+    if (kept.filter.trim()) p.set("filter", kept.filter.trim());
+    try {
+      const [rep, ex] = await Promise.all([api("GET", "/api/flow/report?" + p.toString()), api("GET", "/api/flow/exporters")]);
+      if (my !== seq) return;
+      exporters = (ex.data && ex.data.exporters) || [];
+      lastAt = Date.now();
+      setBad("");
+      draw(rep.data);
+    } catch (e) {
+      if (e.message === "unauthenticated") return;
+      // the box is in the list card's header: when no report has been drawn yet, give it a header to sit in
+      if (!filterIn.isConnected) clear(tableBox).append(h("div", { class: "card" }, h("header", { class: "bar" }, h("h2", {}, "Top"), h("span", { class: "grow" }), h("span", { class: "qfiltbox" }, filterIn), h("span", { class: "grow" }))));
+      setBad(e.message);
+    }
+  }
+
+  // live: the report follows the box a moment after the last key
+  let typing = 0;
+  function applyFilter(now) {
+    clearTimeout(typing);
+    const go = () => { if (filterIn.value.trim() !== kept.filter) { kept.filter = filterIn.value.trim(); load(); } };
+    if (now) go(); else typing = setTimeout(go, 350);
+  }
+  // a filter that is not understood is no text beside the box: the box turns red and says why when the mouse rests on it
+  function setBad(msg) { filterIn.classList.toggle("qbad", !!msg); filterIn.title = msg || ""; filterIn.setAttribute("aria-invalid", msg ? "true" : "false"); }
+  function press(map, id) { for (const [k, b] of map) b.setAttribute("aria-pressed", k === id ? "true" : "false"); }
+
+  return {
+    mount(main) {
+      exporters = [];
+      rangeSel = h("select", { "aria-label": "Time range", onchange: () => { kept.range = rangeSel.value; load(); } }, RANGES.map(([id, text]) => h("option", { value: id }, text)));
+      rangeSel.value = kept.range;
+      metricSel = h("select", { "aria-label": "Measure", onchange: () => { kept.metric = metricSel.value; load(); } }, METRICS.map(([id, text]) => h("option", { value: id }, text)));
+      metricSel.value = kept.metric;
+      bySel = h("select", { "aria-label": "Group by", onchange: () => { kept.by = bySel.value; load(); } }, BYS.map(([id, text]) => h("option", { value: id }, text)));
+      bySel.value = kept.by;
+      filterIn = h("input", { type: "text", class: "qfilter", placeholder: "10.1.*.* AND !port=53   *.example.com", "aria-label": "Filter", spellcheck: "false", autocomplete: "off",
+        oninput: () => applyFilter(false), onkeydown: (e) => { if (e.key === "Enter") applyFilter(true); } });
+      if (state.prefill.flow != null) { kept.filter = state.prefill.flow; state.prefill.flow = null; }   // sent here from the Topology page: one exporter's traffic
+      filterIn.value = kept.filter;
+      tiles = h("div", { class: "qtiles" }); chartBox = h("div", {}); tableBox = h("div", {});
+      // the chart is drawn at the width it has, so its text stays the size of the page's text; drawn again when that width changes
+      if (window.ResizeObserver) { let tm = 0; new ResizeObserver(() => { clearTimeout(tm); tm = setTimeout(() => { if (lastR && Math.abs(chartBox.clientWidth - lastW) > 24) draw(lastR); }, 150); }).observe(chartBox); }
+      const bar = h("div", { class: "toolbar qbar" },
+        rangeSel, bySel, metricSel);
+              main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
+      load();
+    },
+    async poll() { if (Date.now() - lastAt >= REFRESH_MS) await load(); },
+  };
+})();

@@ -8,6 +8,9 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"flowdir/internal/core"
+	"flowdir/internal/flow"
 )
 
 // The command line of the flow collector:
@@ -26,36 +29,36 @@ type flowOpArgs struct {
 
 // FlowOpReport is a report for the CLI, as the daemon builds it.
 func (m *Mgmt) FlowOpReport(a flowOpArgs) (any, error) {
-	if flowSvc == nil {
+	if flow.FlowSvc == nil {
 		return nil, fmt.Errorf("no flow collector in this process")
 	}
 	v, err := url.ParseQuery(a.Q)
 	if err != nil {
 		return nil, fmt.Errorf("arguments: %v", err)
 	}
-	q, err := flowSvc.parseFlowQuery(v, a.Series)
+	q, err := flow.FlowSvc.ParseFlowQuery(v, a.Series)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), flowReportTimeout(q))
+	ctx, cancel := context.WithTimeout(context.Background(), flow.FlowReportTimeout(q))
 	defer cancel()
-	rep := flowSvc.buildReply(ctx, q)
+	rep := flow.FlowSvc.BuildReply(ctx, q)
 	return rep, nil
 }
 
 func (m *Mgmt) FlowOpStatus() (any, error) {
-	if flowSvc == nil {
+	if flow.FlowSvc == nil {
 		return nil, fmt.Errorf("no flow collector in this process")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	st, errs := flowSvc.AllStatus(ctx)
-	ex, errs2 := flowSvc.AllExporters(ctx)
+	st, errs := flow.FlowSvc.AllStatus(ctx)
+	ex, errs2 := flow.FlowSvc.AllExporters(ctx)
 	return map[string]any{"nodes": st, "exporters": ex, "node_errors": append(errs, errs2...)}, nil
 }
 
 // rowLabel is a row's key as a line: names beside the values.
-func rowLabel(by string, r FlowRow) []string {
+func rowLabel(by string, r flow.FlowRow) []string {
 	nm := func(k string) string {
 		if n := r.Names[k]; n != "" && n != r.Key[k] {
 			return r.Key[k] + " (" + n + ")"
@@ -66,9 +69,9 @@ func rowLabel(by string, r FlowRow) []string {
 	case "conversation":
 		return []string{nm("a"), nm("b")}
 	case "flow":
-		return []string{nm("src"), nm("dst"), r.Names["proto"] + "/" + firstNonEmpty(r.Names["port"], r.Key["port"])}
+		return []string{nm("src"), nm("dst"), r.Names["proto"] + "/" + core.FirstNonEmpty(r.Names["port"], r.Key["port"])}
 	case "service":
-		return []string{r.Names["proto"], firstNonEmpty(r.Names["port"], r.Key["port"])}
+		return []string{r.Names["proto"], core.FirstNonEmpty(r.Names["port"], r.Key["port"])}
 	case "protocol":
 		return []string{r.Names["proto"]}
 	case "interface":
@@ -114,8 +117,8 @@ func runFlow(sock string, f *cliFlags) {
 			}
 			q += "by=" + url.QueryEscape(by)
 		}
-		var rep flowReply
-		decode(op(sock, "flow.report", flowOpArgs{Q: q}), &rep)
+		var rep flow.FlowReply
+		core.Decode(core.Op(sock, "flow.report", flowOpArgs{Q: q}), &rep)
 		from, to := time.Unix(rep.From, 0), time.Unix(rep.To, 0)
 		fmt.Printf("%s to %s, by %s, ranked by %s; %d node(s)\n", from.Format("2006-01-02 15:04"), to.Format("2006-01-02 15:04"), rep.By, rep.Metric, rep.Nodes)
 		w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
@@ -137,11 +140,11 @@ func runFlow(sock string, f *cliFlags) {
 		return
 	}
 	var out struct {
-		Nodes      []FlowNodeStatus   `json:"nodes"`
-		Exporters  []FlowExporterInfo `json:"exporters"`
-		NodeErrors []NodeError        `json:"node_errors"`
+		Nodes      []flow.FlowNodeStatus   `json:"nodes"`
+		Exporters  []flow.FlowExporterInfo `json:"exporters"`
+		NodeErrors []flow.NodeError        `json:"node_errors"`
 	}
-	decode(op(sock, "flow.status", nil), &out)
+	core.Decode(core.Op(sock, "flow.status", nil), &out)
 	for _, n := range out.Nodes {
 		fmt.Printf("%s: %s; %d datagrams, %d records, %d bad, %d refused, %d without template, %d over the key limit; %d keys in %d minute and %d hourly buckets; %d templates\n",
 			n.Node, map[bool]string{true: "collecting", false: "off"}[n.Enabled], n.Datagrams, n.Records, n.Bad, n.Refused, n.NoTemplate, n.Overflow, n.Keys, n.MinuteBkts, n.HourBkts, n.Templates)
