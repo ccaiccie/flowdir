@@ -931,3 +931,9 @@ table.evencols td { white-space: nowrap; overflow: hidden; text-overflow: ellips
 @keyframes qspin { to { transform: rotate(360deg); } }
 .qstale .card > .body, .qtiles.qstale > * { opacity: .45; transition: opacity .2s; }   /* the results only: the headers and the filter box stay bright */
 @media (prefers-reduced-motion: reduce) { .qspin { animation: none; border-top-color: var(--border); border-color: var(--accent); } .qstale .card > .body, .qtiles.qstale > * { transition: none; } }
+/* an icon button in the Flows toolbar (↻), drawn as on LogDirector's Logs page */
+.qsave { display: inline-flex; align-items: center; background: none; border: 0; padding: .2rem; margin: 0; color: var(--muted); cursor: pointer; }
+.qsave:hover { color: var(--text); }
+.qsave:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
+.qsave-ico { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; }
+.qsave-ico.qagain { stroke-linecap: round; width: 1.3rem; height: 1.3rem; }

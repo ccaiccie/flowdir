@@ -22,7 +22,6 @@ VIEWS.flow = (() => {
   const METRICS = [["bytes", "Bytes"], ["packets", "Packets"], ["flows", "Flows"]];
   const NEXT = { host: "conversation", src: "dst", dst: "src", conversation: "service", service: "host", protocol: "service", exporter: "host", interface: "host" };
   const TOP = 8;   // the groups the chart draws; the rest of the traffic is "Other"
-  const REFRESH_MS = 15000;
   // what the page keeps when it is left and come back to
   const kept = { range: "15m", by: "conversation", metric: "bytes", filter: "" };
 
@@ -49,7 +48,7 @@ VIEWS.flow = (() => {
   const rowId = (g) => JSON.stringify(Object.keys(g || {}).sort().map((k) => [k, g[k]]));
 
   let tiles, chartBox, tableBox, rangeSel, metricSel, bySel, filterIn;
-  let lastAt = 0, seq = 0, exporters = [], inflight = null, inflightKey = "", busyEl, busyText;
+  let seq = 0, exporters = [], inflight = null, inflightKey = "", busyEl, busyText;
   // A load that takes longer than BUSY_MS shows "Searching… N s" with Stop in the toolbar, and what it is replacing is dimmed until
   // the new answer comes in; a quick one shows nothing, so the page does not flicker (as on LogDirector's Logs page).
   const BUSY_MS = 700;
@@ -274,7 +273,6 @@ VIEWS.flow = (() => {
       const [rep, ex] = await Promise.all([api("GET", "/api/flow/report?" + p.toString(), undefined, false, false, ctl.signal), api("GET", "/api/flow/exporters", undefined, false, false, ctl.signal)]);
       if (my !== seq) return;
       exporters = (ex.data && ex.data.exporters) || [];
-      lastAt = Date.now();
       setBad("");
       draw(rep.data);
     } catch (e) {
@@ -290,7 +288,8 @@ VIEWS.flow = (() => {
   function applyFilter(now) {
     clearTimeout(typing);
     const go = () => { if (filterIn.value.trim() !== kept.filter) { kept.filter = filterIn.value.trim(); load(); } };
-    if (now) go(); else typing = setTimeout(go, 350);
+    if (now) { kept.filter = filterIn.value.trim(); load(); }   // Enter: the report again even when the text is the same (the newest; as ↻)
+    else typing = setTimeout(go, 350);
   }
   // a filter that is not understood is no text beside the box: the box turns red and says why when the mouse rests on it
   function setBad(msg) { filterIn.classList.toggle("qbad", !!msg); filterIn.title = msg || ""; filterIn.setAttribute("aria-invalid", msg ? "true" : "false"); }
@@ -315,12 +314,18 @@ VIEWS.flow = (() => {
       busyText = h("span", {});
       busyEl = h("span", { class: "qbusy", role: "status", hidden: true }, h("span", { class: "qspin", "aria-hidden": "true" }), busyText,
         h("button", { type: "button", class: "qstop", title: "Stop this report; what was shown before stays", "aria-label": "Stop report", onclick: stop }, "✕"));
+      // a circular arrow: the same report again, for the newest (the page does not reload by itself; as on LogDirector's Logs page)
+      const again = sv("svg", { class: "qsave-ico qagain", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" },
+        sv("path", { d: "M13.5 8a5.5 5.5 0 1 1-1.6-3.9" }), sv("path", { d: "M12.2 1.6v2.9h-2.9" }));
+      const refreshBtn = h("button", { type: "button", class: "qsave qrefresh", title: "Report again for the newest", "aria-label": "Refresh", onclick: () => load() }, again);
       const bar = h("div", { class: "toolbar qbar" },
-        rangeSel, bySel, metricSel, busyEl);
+        rangeSel, bySel, metricSel, refreshBtn, busyEl);
               main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
       load();
     },
-    async poll() { if (Date.now() - lastAt >= REFRESH_MS) await load(true); },
+    // No reload on a timer: the report changes only when you change the range, grouping, measure or filter, press ↻, or Enter in
+    // the filter box.
+    async poll() {},
     leave() { if (inflight) inflight.abort(); inflight = null; busyEnd(); },
   };
 })();

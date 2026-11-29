@@ -1,5 +1,32 @@
 # Changelog
 
+## [v61] - 2026-11-29 — Flows: no automatic reload, a ↻ button instead; the relay never hands back a cut answer
+
+### Changed
+- **The Flows page no longer reloads every 15 seconds.** The report changes only when you change the range, grouping, measure or filter, press **↻**, or press Enter in the filter box. This is the same as LogDirector's Logs page in its v59.
+- **↻ next to the range, grouping and measure menus** runs the same report again, with the same range, grouping, measure and filter. It is drawn in the muted text colour and lights up on hover (the `.qsave` icon-button style, from LogDirector).
+- **Enter in the filter box now always runs the report again**, even when the text has not changed. Before, it did nothing unless the text had changed. Typing still waits for a pause and runs only on a change.
+- Help: the Flows topic says the page does not reload by itself, and how to get the newest. The sentence about the 15-second refresh is gone.
+
+### Fixed
+- **The relay between nodes (`/cluster/proxy`, behind the Node picker) cut an answer at 8 MB without a word.** It now never hands back a cut answer. An answer over its limit is refused with a plain reason, "larger than 24 MB, too large to pass through another node". The limit is now 24 MB, which is what fits in the 33 MB the asking node reads back, after base64 (`maxRelayAnswer` in `proxy.go`).
+  - A Flows report is a few kilobytes, so this had not been seen here. In LogDirector, a cut answer turned its Logs page's filter red with half a JSON line.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- New test, `TestProxyRefusesAnAnswerTooLargeToRelay`:
+  - An answer of exactly 24 MB is relayed whole; one byte more is refused with the reason.
+  - A full 24 MB relayed answer fits what `cluster.Call` reads.
+- **Two real nodes joined into a cluster, with real PAM and NetFlow v5 on each.** The Flows page in Chromium, grouped by host, on node 1's own view (light) and with the Node picker on node 2 (dark, through the relay):
+  - No report ran in 40 s left alone.
+  - ↻ ran one report and kept the grouping.
+  - Enter in an unchanged filter box ran one.
+  - The rows came through the relay whole.
+  - The toolbar was checked in both themes, hover included.
+
+### Not verified
+- An answer over 24 MB through the relay, end to end. Nothing in FlowDirector's GUI asks for that much; the unit test covers the refusal.
+
 ## [v60] - 2026-11-29 — Flows: the columns keep their width
 
 ### Fixed
