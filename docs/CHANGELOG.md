@@ -1,5 +1,44 @@
 # Changelog
 
+## [v63] - 2026-11-29 — Anycast: one eye beside a password, not two
+
+### Fixed
+- **The BGP neighbor Password and OSPF Key boxes on the Anycast page had two eye buttons that did the same thing.**
+  - The page drew its own 👁 button (`withEye` in `anycast.js`), and the GUI-wide eye that every password box gets was added next to it.
+  - The page's own button is gone, so only the GUI-wide eye is left, the same as every other password box.
+  - Its unused CSS (`.pwwrap`, `.pweye`) is removed too.
+  - This is the same change as LogDirector's v61.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- Nothing else uses `withEye`, `.pwwrap` or `.pweye`.
+
+### Not verified
+- The Anycast page in a browser. The boxes are plain password inputs now, which the GUI-wide eye decorates on every other page.
+
+## [v62] - 2026-11-29 — Settings: a table row is not saved half-filled while you are still in it
+
+### Fixed
+- **Typing a name in a new table row and pressing Tab showed a red "Not saved: … needs a name and an address" straight away**, before you could type the address. Every change in a settings table saved as soon as a box was left, even when the focus only moved to the next box in the same row.
+  - A row still missing a field (the same test that shades it as incomplete) now waits while the focus is in that row.
+  - When the focus leaves the row, it saves. If a field is still missing then, the message says what is missing, as before.
+  - A complete row still saves as soon as a box is left.
+  - This is the same fix as LogDirector's v60.
+- Help: the Configure topics say a table row missing a field waits until you leave the row.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- **Configure ▸ Exporters in Chromium, against a real daemon with real PAM:**
+  - Add row, then the name, then Tab: nothing was saved and no message appeared. (v61 saved and showed the message at this point.)
+  - The address, then Tab to Accept: it saved, with no message.
+  - Leaving the row: nothing more was saved.
+  - A second row left with only a name: the message "exporter 2 needs a name and an address" appeared once the row was left.
+  - The file held the first exporter only.
+
+### Not verified
+- Tables other than Exporters. They use the same code, and the row test is each table's own "incomplete" check.
+
+
 ## [v61] - 2026-11-29 — Flows: no automatic reload, a ↻ button instead; the relay never hands back a cut answer
 
 ### Changed
