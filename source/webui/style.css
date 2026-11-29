@@ -544,6 +544,18 @@ tr.picked td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .qlegend.inline { margin: 0; }
 .body > svg + .qlegend { margin: .5rem 0 0; }
 table.qflows th:first-child, table.qflows td:first-child { width: 1.2rem; padding-right: 0; }
+/* fixed column widths, so the columns stay put from report to report; the name column(s) take the rest, and a longer name is cut
+   with … (the whole of it in the tooltip) */
+table.qflows { table-layout: fixed; min-width: 62rem; }
+table.qflows th:first-child { width: 2.1rem; }
+table.qflows th.qc-bytes { width: 7rem; }
+table.qflows th.qc-share { width: 11rem; }
+table.qflows th.qc-avg { width: 8.5rem; }
+table.qflows th.qc-pkts { width: 7rem; }
+table.qflows th.qc-flows { width: 6rem; }
+table.qflows td.qnamec { overflow: hidden; text-overflow: ellipsis; white-space: normal; }
+table.qflows td.qnamec .qaddr { max-width: 100%; }
+table.qflows td.qnamec .qaddr .qlink, table.qflows td.qnamec .qaddr .qname2 { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hostcharts { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .hostcharts .card { margin: 0; }
 .hosttables { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin-bottom: 1rem; }

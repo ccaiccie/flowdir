@@ -238,13 +238,13 @@ VIEWS.flow = (() => {
     const csvRows = () => [[...(conv ? ["Host A", "Host B"] : [byName]), "Bytes", "Packets", "Flows", "Share (%)", "Average (bits/s)"],
       ...rows.map((x) => [...(conv ? [x.group.a, x.group.b] : [labelText(x)]), x.bytes, x.packets, x.flows, csvNum(x.share_pct), csvNum(x.avg_bits_per_sec)])];
     const body = rows.length
-      ? h("div", { class: "scroll" }, h("table", { class: "qflows" },
-        h("thead", {}, h("tr", {}, h("th", {}, ""), ...(conv ? [h("th", {}, "Host A"), h("th", {}, "Host B")] : [h("th", {}, byName)]), h("th", { class: "num" }, "Bytes"), h("th", {}, "Share"), h("th", { class: "num" }, "Average"), h("th", { class: "num" }, "Packets"), h("th", { class: "num" }, "Flows"))),
+      ? h("div", { class: "scroll" }, h("table", { class: "qflows" },   // fixed widths: the columns do not move from report to report
+        h("thead", {}, h("tr", {}, h("th", {}, ""), ...(conv ? [h("th", {}, "Host A"), h("th", {}, "Host B")] : [h("th", {}, byName)]), h("th", { class: "num qc-bytes" }, "Bytes"), h("th", { class: "qc-share" }, "Share"), h("th", { class: "num qc-avg" }, "Average"), h("th", { class: "num qc-pkts" }, "Packets"), h("th", { class: "num qc-flows" }, "Flows"))),
         h("tbody", {}, rows.map((x, k) => {
           const share = h("span", { class: "qshare " + (k < TOP ? "t" + (k + 1) : "t-other") }, h("span", { class: "qfill" }));
           share.firstChild.style.width = Math.max(0, Math.min(100, x.share_pct || 0)) + "%";
           return h("tr", {}, h("td", {}, h("span", { class: "sw " + (k < TOP ? "t" + (k + 1) : "t-other") })),
-            ...(conv ? [h("td", {}, addr(x, "a")), h("td", {}, addr(x, "b"))] : [h("td", {}, label(x))]),
+            ...(conv ? [h("td", { class: "qnamec" }, addr(x, "a")), h("td", { class: "qnamec" }, addr(x, "b"))] : [h("td", { class: "qnamec", title: labelText(x) }, label(x))]),
             h("td", { class: "num" }, bytes(x.bytes)), h("td", { class: "qsharec" }, share, h("span", { class: "small" }, " " + (x.share_pct || 0).toFixed(1) + "%")),
             h("td", { class: "num" }, bits(x.avg_bits_per_sec || 0)), h("td", { class: "num" }, count(x.packets)), h("td", { class: "num" }, count(x.flows)));
         }),

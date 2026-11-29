@@ -1,5 +1,22 @@
 # Changelog
 
+## [v60] - 2026-11-29 — Flows: the columns keep their width
+
+### Fixed
+- **The Flows table changed its column widths to fit whatever the report held.** A new filter, grouping, measure or refresh made the columns jump. The table now uses fixed layout with set widths: the colour swatch 2.1rem, Bytes 7rem, Share 11rem, Average 8.5rem, Packets 7rem, Flows 6rem. The name column takes the rest; for conversations, Host A and Host B split it evenly.
+- A longer name or address is cut with "…", and the whole of it is in the tooltip; clicking still filters by the whole value. A flow's `src → dst proto/port` wraps rather than being cut.
+- The table keeps a minimum width of 62rem, so two IPv4 addresses fit side by side; a narrower window scrolls it sideways. The same change was made to LogDirector's Logs page in its v58.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- **A real daemon with real PAM**, fed NetFlow v5 flows of 80 B, 400 B and 3.7 GiB (987,654,321 packets) between short and long IPv4 addresses. In Chromium (light and dark, 1400 and 1000 px wide), the column widths were measured:
+  - Every column kept its width, to the pixel, across the filters `port=443`, `port=8443` and `port=53`. It held too across the Bytes and Packets measures.
+  - Switching the grouping (conversations, hosts, services, flows, protocols) changes only the number of name columns, two for conversations and one otherwise. The number columns stay the same.
+  - No number overflowed its column. At 1000 px both full IPv4 addresses of a conversation fit.
+
+### Not verified
+- Full IPv6 conversations. Two full addresses side by side do not fit at most window widths, so they are cut, with the whole address in the tooltip. NetFlow v5 has no IPv6, and the sandbox has no IPv6.
+
 ## [v59] - 2026-11-29 — Flows: "Searching… N s" with Stop, ported from LogDirector
 
 ### Added
