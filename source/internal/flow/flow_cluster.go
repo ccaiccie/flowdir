@@ -223,8 +223,25 @@ type NodeError struct {
 	Error string `json:"error"`
 }
 
-// fan asks every node (this one directly) and returns the answers.  An unreachable node is reported, not fatal.
-func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQueryReply, errs []NodeError, nodes int) {
+// NodeTime is how long one node took to answer (or to fail).
+type NodeTime struct {
+	Node string `json:"node"`
+	Ms   int64  `json:"ms"`
+}
+
+// fanName names this node in node_ms: its cluster address, as the other nodes are named (its host name alone).
+func (s *FlowService) fanName() string {
+	if s.cl != nil && s.cl.Enabled() {
+		if a := s.cl.Node.Snapshot().SelfAddr; a != "" {
+			return a
+		}
+	}
+	return core.SelfHost()
+}
+
+// fan asks every node (this one directly) and returns the answers, and how long each node took.  An unreachable node is
+// reported, not fatal.
+func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQueryReply, errs []NodeError, nodes int, times []NodeTime) {
 	local := func() flowQueryReply {
 		var r flowQueryReply
 		m := m
@@ -259,7 +276,9 @@ func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQuery
 	peers := s.otherPeers()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	start := time.Now()
 	reps = append(reps, local())
+	times = append(times, NodeTime{s.fanName(), time.Since(start).Milliseconds()})
 	for _, p := range peers {
 		wg.Add(1)
 		go func(p cluster.ClusterPeer) {
@@ -268,9 +287,11 @@ func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQuery
 			cctx, cancel := context.WithTimeout(ctx, to)
 			defer cancel()
 			var r flowQueryReply
+			t0 := time.Now()
 			err := s.cl.Call(cctx, p, "POST", "/cluster/flow/query", m, &r, to)
 			mu.Lock()
 			defer mu.Unlock()
+			times = append(times, NodeTime{p.Addr, time.Since(t0).Milliseconds()})
 			if err != nil {
 				errs = append(errs, NodeError{p.Addr, err.Error()})
 				return
@@ -280,7 +301,7 @@ func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQuery
 	}
 	wg.Wait()
 	sort.Slice(errs, func(i, j int) bool { return errs[i].Node < errs[j].Node })
-	return reps, errs, len(peers) + 1
+	return reps, errs, len(peers) + 1, times
 }
 
 // oneExporter asks every node which exporters it has for the range, and says whether the cluster as a whole has at most one.  A node
@@ -288,7 +309,7 @@ func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQuery
 // answer no.
 func (s *FlowService) oneExporter(ctx context.Context, q FlowQuery) bool {
 	q.Losers = nil
-	reps, errs, _ := s.fan(ctx, flowQueryMsg{Op: "exps", Query: q})
+	reps, errs, _, _ := s.fan(ctx, flowQueryMsg{Op: "exps", Query: q})
 	if len(errs) > 0 {
 		return false
 	}
@@ -304,17 +325,19 @@ func (s *FlowService) oneExporter(ctx context.Context, q FlowQuery) bool {
 	return len(seen) <= 1
 }
 
-// Report is the cluster-wide answer to a query.
-func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []NodeError, int) {
+// Report is the cluster-wide answer to a query, with how long each node took (both rounds, when deduplicating takes two).
+func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []NodeError, int, []NodeTime) {
 	deduped, cut := false, false
 	var errs0 []NodeError
+	var times0 []NodeTime
 	if dedupes(q) && s.oneExporter(ctx, q) {
 		// one exporter in the whole cluster for this range: no flow is reported twice, so there is nothing to deduplicate
 		deduped = true
 	} else if dedupes(q) {
 		// the first round: what every exporter counted of every flow, to find the ones several exporters reported
 		q.Losers = nil
-		dr, e0, _ := s.fan(ctx, flowQueryMsg{Op: "digest", Query: q})
+		dr, e0, _, t0 := s.fan(ctx, flowQueryMsg{Op: "digest", Query: q})
+		times0 = t0
 		errs0 = e0
 		var ds []FlowDigest
 		for _, r := range dr {
@@ -326,7 +349,7 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 		q.Losers = chooseLosers(ds)
 		deduped = true
 	}
-	reps, errs, n := s.fan(ctx, flowQueryMsg{Op: "query", Query: q})
+	reps, errs, n, times := s.fan(ctx, flowQueryMsg{Op: "query", Query: q})
 	if len(errs) == 0 {
 		errs = errs0
 	}
@@ -338,12 +361,33 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 	}
 	a := mergeFlowAnswers(parts, q)
 	a.Deduped, a.DedupeCut = deduped, deduped && cut
-	return a, errs, n
+	return a, errs, n, addTimes(times0, times)
+}
+
+// addTimes adds up each node's time over the rounds, slowest first.
+func addTimes(rounds ...[]NodeTime) []NodeTime {
+	by := map[string]int64{}
+	for _, r := range rounds {
+		for _, t := range r {
+			by[t.Node] += t.Ms
+		}
+	}
+	out := make([]NodeTime, 0, len(by))
+	for n, ms := range by {
+		out = append(out, NodeTime{n, ms})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Ms != out[j].Ms {
+			return out[i].Ms > out[j].Ms
+		}
+		return out[i].Node < out[j].Node
+	})
+	return out
 }
 
 // AllExporters lists the exporters every node hears from.  An exporter heard on two nodes is listed twice (with the node).
 func (s *FlowService) AllExporters(ctx context.Context) ([]FlowExporterInfo, []NodeError) {
-	reps, errs, _ := s.fan(ctx, flowQueryMsg{Op: "exporters"})
+	reps, errs, _, _ := s.fan(ctx, flowQueryMsg{Op: "exporters"})
 	var out []FlowExporterInfo
 	for _, r := range reps {
 		out = append(out, r.Exporters...)
@@ -358,7 +402,7 @@ func (s *FlowService) AllExporters(ctx context.Context) ([]FlowExporterInfo, []N
 }
 
 func (s *FlowService) AllStatus(ctx context.Context) ([]FlowNodeStatus, []NodeError) {
-	reps, errs, _ := s.fan(ctx, flowQueryMsg{Op: "status"})
+	reps, errs, _, _ := s.fan(ctx, flowQueryMsg{Op: "status"})
 	var out []FlowNodeStatus
 	for _, r := range reps {
 		if r.Status != nil {

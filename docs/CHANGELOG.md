@@ -1,5 +1,33 @@
 # Changelog
 
+## [v64] - 2026-11-29 — Flows: the node count and ⓘ beside Top, as on Logs
+
+### Added
+- **The Top card's header on Flows says how many nodes answered (*2 nodes*), as the Messages card does in LogDirector.**
+  - Hover it for how long each node took, slowest first. This shows a slow node or a slow link.
+  - When nodes fail, it reads *1 of 2 nodes did not answer* in red, with each node's error on hover, as before.
+  - The count is shown only in a cluster.
+- **The report's ⓘ (rollups used, deduplication cut short, no flows in this range) moved from the Traffic over time header to beside the count**, where LogDirector has it. The note is about the whole report, the table included.
+  - It is not shown when nodes did not answer, since the red text says that already.
+- **API and MCP: the flow report has `node_ms`, `[{node, ms}]`, in a cluster.**
+  - It is each node's time, with this node named by its cluster address like the others.
+  - When deduplication asks the nodes twice, both rounds are added up.
+- Help: Flows says what the count and the ⓘ show.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- New tests:
+  - `TestFlowNodeTimesAddUpOverRounds`: times are added per node over the rounds, slowest first.
+  - `TestFlowReportNodeTimesOnlyInACluster`: a one-node report has no `node_ms`, and the fan still times this node.
+- **A real two-node cluster (joined with a join code), Flows in Chromium, light and dark:**
+  - *Top Conversations  2 nodes ⓘ*, with the tooltip `127.0.0.1:12202: 2 ms` / `127.0.0.1:12201: 0 ms`.
+  - With `port=9`, which matches nothing, the ⓘ read "no flows in this range…".
+  - The Traffic over time header had no ⓘ.
+  - With node 2 stopped: *1 of 2 nodes did not answer* in red, with the connection error on hover, and no count or ⓘ.
+
+### Not verified
+- A deduplicating report across nodes with several exporters, where the two rounds are added up. This is covered by the unit test only.
+
 ## [v63] - 2026-11-29 — Anycast: one eye beside a password, not two
 
 ### Fixed

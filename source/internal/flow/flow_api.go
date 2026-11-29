@@ -637,6 +637,7 @@ type FlowReply struct {
 	Metric     string       `json:"metric"`
 	Nodes      int          `json:"nodes"`
 	NodeErrors []NodeError  `json:"node_errors,omitempty"`
+	NodeMs     []NodeTime   `json:"node_ms,omitempty"` // how long each node took, slowest first (more than one node)
 	Total      FlowRow      `json:"total"`
 	Other      *FlowRow     `json:"other,omitempty"`
 	Rows       []FlowRow    `json:"rows,omitempty"`
@@ -673,10 +674,13 @@ var FlowReportProps = []core.McpProp{
 
 // buildReply asks the cluster and puts the answer in the form the API, the MCP tools and the CLI share.
 func (s *FlowService) BuildReply(ctx context.Context, q FlowQuery) FlowReply {
-	a, errs, n := s.Report(ctx, q)
+	a, errs, n, times := s.Report(ctx, q)
 	s.dress(&a, q)
 	rep := FlowReply{From: q.From, To: q.To, By: q.By, Metric: core.FirstNonEmpty(q.Metric, "bytes"), Nodes: n, NodeErrors: errs, Total: a.Total,
 		Rows: a.Rows, Series: a.Series, Step: q.Step, Approx: a.Approx, Cut: a.Cut, Deduped: a.Deduped, DedupeCut: a.DedupeCut, Resolution: a.Resolved}
+	if n > 1 {
+		rep.NodeMs = times
+	}
 	if a.Other.Flows > 0 {
 		o := a.Other
 		rep.Other = &o

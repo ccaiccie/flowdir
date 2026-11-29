@@ -227,10 +227,13 @@ VIEWS.flow = (() => {
       tile("t4", "Exporters", String(new Set(live.map((e) => e.addr)).size), "sent in this range"));
     const c = chart(r, rows);
     const head = (title, extra, csv, mid) => h("header", { class: "bar" }, h("h2", {}, tc(title)), extra, h("span", { class: "grow" }), mid || null, mid ? h("span", { class: "grow" }) : null, csv ? csvButton(title, csv) : null);
-    const note = r.note ? h("span", { class: "muted small", title: r.note }, "ⓘ") : null;
-    clear(chartBox).append(h("div", { class: "card" }, head("Traffic over time", note, c.csv),
+    clear(chartBox).append(h("div", { class: "card" }, head("Traffic over time", null, c.csv),
       h("div", { class: "body" }, c.csv ? c.svg : c)));
     const nodeErr = (r.node_errors || []).length ? h("span", { class: "bad-text small", title: r.node_errors.map((e) => e.node + ": " + e.error).join("\n") }, " " + r.node_errors.length + " of " + r.nodes + " nodes did not answer") : null;
+    // how many nodes answered, with how long each took on hover (as on Logs), then the report's note
+    const times = r.node_ms || [];
+    const nodeSt = !nodeErr && r.nodes > 1 && times.length ? h("span", { class: "muted small", title: times.map((x) => x.node + ": " + count(x.ms) + " ms").join("\n") }, " " + r.nodes + " nodes") : null;
+    const note = r.note && !nodeErr ? h("span", { class: "muted small", title: r.note }, " ⓘ") : null;
     const byName = (BYS.find(([id]) => id === kept.by) || [, ""])[1];
     // a conversation is two addresses: two columns, so the addresses line up row under row (one column let the second start wherever the first ended)
     const conv = kept.by === "conversation";
@@ -251,7 +254,7 @@ VIEWS.flow = (() => {
       : h("div", { class: "empty" }, "No flows in this range.");
     // the filter box lives in this card's header, which is built again on every report: keep the cursor where it was
     const typingNow = document.activeElement === filterIn, at0 = filterIn.selectionStart, at1 = filterIn.selectionEnd;
-    clear(tableBox).append(h("div", { class: "card" }, head("Top " + byName, nodeErr, rows.length ? csvRows : null, h("span", { class: "qfiltbox" }, filterIn)), h("div", { class: "body flush" }, body)));
+    clear(tableBox).append(h("div", { class: "card" }, head("Top " + byName, [nodeErr, nodeSt, note], rows.length ? csvRows : null, h("span", { class: "qfiltbox" }, filterIn)), h("div", { class: "body flush" }, body)));
     if (typingNow) { filterIn.focus(); try { filterIn.setSelectionRange(at0, at1); } catch (_) { /* not a text box */ } }
   }
 
