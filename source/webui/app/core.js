@@ -222,14 +222,14 @@ async function refreshCsrf() {
     return true;
   } catch (_) { return false; }
 }
-async function api(method, path, body, local, retried) {
+async function api(method, path, body, local, retried, signal) {
   const orig = path;
   if (!local) path = route(path);
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (state.session && method !== "GET") headers["X-CSRF-Token"] = state.session.csrf;
   const res = await fetch(path, {
-    method, headers, credentials: "same-origin",
+    method, headers, credentials: "same-origin", signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   let data = null;
@@ -240,7 +240,7 @@ async function api(method, path, body, local, retried) {
     showLogin();
     throw new Error("unauthenticated");
   }
-  if (!retried && method !== "GET" && csrfRefused(res, data) && await refreshCsrf()) return api(method, orig, body, local, true);
+  if (!retried && method !== "GET" && csrfRefused(res, data) && await refreshCsrf()) return api(method, orig, body, local, true, signal);
   if (!res.ok) {
     const err = new Error((data && data.error) || res.statusText || "request failed");
     err.status = res.status;
@@ -487,6 +487,8 @@ async function logout() {
 }
 
 function selectTab(id) {
+  const prev = VIEWS[state.tab];
+  if (prev && prev.leave) prev.leave();   // e.g. the Flows page drops a report still running
   state.tab = id;
   if (state.target === CLUSTER && !CLUSTER_TABS.includes(id)) state.target = null;   // the other pages are about one node: back to this one
   if (isGw() && !GW_TABS.includes(id)) state.target = null;

@@ -49,7 +49,40 @@ VIEWS.flow = (() => {
   const rowId = (g) => JSON.stringify(Object.keys(g || {}).sort().map((k) => [k, g[k]]));
 
   let tiles, chartBox, tableBox, rangeSel, metricSel, bySel, filterIn;
-  let lastAt = 0, seq = 0, exporters = [];
+  let lastAt = 0, seq = 0, exporters = [], inflight = null, inflightKey = "", busyEl, busyText;
+  // A load that takes longer than BUSY_MS shows "Searching… N s" with Stop in the toolbar, and what it is replacing is dimmed until
+  // the new answer comes in; a quick one shows nothing, so the page does not flicker (as on LogDirector's Logs page).
+  const BUSY_MS = 700;
+  let busyTimer = 0, busyTick = 0, busyFrom = 0;
+  const dimmed = () => [tiles, chartBox, tableBox];
+  const counting = () => { busyText.textContent = "Searching… " + Math.round((Date.now() - busyFrom) / 1000) + " s"; };
+  const dim = () => { for (const b of dimmed()) { b.classList.add("qstale"); b.setAttribute("aria-busy", "true"); } };
+  function busyStart(auto) {
+    busyFrom = Date.now();
+    if (busyTick) {   // already showing (a new filter while the last was still out): keep it up, count from now
+      if (!auto) dim();
+      counting(); clearInterval(busyTick); busyTick = setInterval(counting, 1000);
+      return;
+    }
+    busyEnd();
+    busyTimer = setTimeout(() => {
+      busyEl.hidden = false; busyEl.classList.remove("stopped");
+      if (!auto) dim();   // a refresh keeps its results bright: they are still right
+      counting(); busyTick = setInterval(counting, 1000);
+    }, BUSY_MS);
+  }
+  function busyEnd(stopped) {
+    clearTimeout(busyTimer); clearInterval(busyTick); busyTimer = busyTick = 0;
+    for (const b of dimmed()) if (b) { b.classList.remove("qstale"); b.removeAttribute("aria-busy"); }
+    if (!busyEl) return;
+    busyEl.hidden = !stopped;
+    if (stopped) { busyEl.classList.add("stopped"); busyText.textContent = "Stopped"; }
+  }
+  // Stop: drop the report that is running (the nodes stop asking each other); what was shown before stays, and the next change loads again
+  function stop() {
+    if (!inflight) return;
+    inflight.stopped = true; inflight.abort();
+  }
 
   // a click adds a term to the filter (AND), and moves to the next level down
   function setFilters(next, by) {
@@ -223,27 +256,33 @@ VIEWS.flow = (() => {
     if (typingNow) { filterIn.focus(); try { filterIn.setSelectionRange(at0, at1); } catch (_) { /* not a text box */ } }
   }
 
-  async function load() {
+  // load: a new one drops the one still running (typing a filter starts one at every pause; over a long range each can take a while)
+  async function load(auto) {
+    const p = new URLSearchParams({ by: kept.by, metric: kept.metric, range: kept.range, limit: "20", series: "1" });
+    if (kept.filter.trim()) p.set("filter", kept.filter.trim());
+    if (inflight && (auto || inflightKey === p.toString())) return;   // a refresh while one is out, or the same again: let it finish
     const my = ++seq;
+    if (inflight) inflight.abort();
+    const ctl = inflight = new AbortController();
+    inflightKey = p.toString();
+    busyStart(auto);
     if (Date.now() - hoverAt > 60000) {   // settings.flow.chart_hover, read again a minute after it was last read
       hoverAt = Date.now();
       try { hoverOn = (((((await api("GET", "/api/config")).config || {}).settings || {}).flow || {}).chart_hover) !== false; } catch (_) { /* it stays as it was */ }
     }
-    const p = new URLSearchParams({ by: kept.by, metric: kept.metric, range: kept.range, limit: "20", series: "1" });
-    if (kept.filter.trim()) p.set("filter", kept.filter.trim());
     try {
-      const [rep, ex] = await Promise.all([api("GET", "/api/flow/report?" + p.toString()), api("GET", "/api/flow/exporters")]);
+      const [rep, ex] = await Promise.all([api("GET", "/api/flow/report?" + p.toString(), undefined, false, false, ctl.signal), api("GET", "/api/flow/exporters", undefined, false, false, ctl.signal)]);
       if (my !== seq) return;
       exporters = (ex.data && ex.data.exporters) || [];
       lastAt = Date.now();
       setBad("");
       draw(rep.data);
     } catch (e) {
-      if (e.message === "unauthenticated") return;
+      if (e.message === "unauthenticated" || e.name === "AbortError") return;
       // the box is in the list card's header: when no report has been drawn yet, give it a header to sit in
       if (!filterIn.isConnected) clear(tableBox).append(h("div", { class: "card" }, h("header", { class: "bar" }, h("h2", {}, "Top"), h("span", { class: "grow" }), h("span", { class: "qfiltbox" }, filterIn), h("span", { class: "grow" }))));
       setBad(e.message);
-    }
+    } finally { if (inflight === ctl) { inflight = null; busyEnd(ctl.stopped); } }
   }
 
   // live: the report follows the box a moment after the last key
@@ -273,11 +312,15 @@ VIEWS.flow = (() => {
       tiles = h("div", { class: "qtiles" }); chartBox = h("div", {}); tableBox = h("div", {});
       // the chart is drawn at the width it has, so its text stays the size of the page's text; drawn again when that width changes
       if (window.ResizeObserver) { let tm = 0; new ResizeObserver(() => { clearTimeout(tm); tm = setTimeout(() => { if (lastR && Math.abs(chartBox.clientWidth - lastW) > 24) draw(lastR); }, 150); }).observe(chartBox); }
+      busyText = h("span", {});
+      busyEl = h("span", { class: "qbusy", role: "status", hidden: true }, h("span", { class: "qspin", "aria-hidden": "true" }), busyText,
+        h("button", { type: "button", class: "qstop", title: "Stop this report; what was shown before stays", "aria-label": "Stop report", onclick: stop }, "✕"));
       const bar = h("div", { class: "toolbar qbar" },
-        rangeSel, bySel, metricSel);
+        rangeSel, bySel, metricSel, busyEl);
               main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
       load();
     },
-    async poll() { if (Date.now() - lastAt >= REFRESH_MS) await load(); },
+    async poll() { if (Date.now() - lastAt >= REFRESH_MS) await load(true); },
+    leave() { if (inflight) inflight.abort(); inflight = null; busyEnd(); },
   };
 })();

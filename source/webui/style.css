@@ -908,3 +908,14 @@ table.evencols th.w-node { width: 26%; }
 table.evencols th.w-ver { width: 11%; }
 table.evencols th.w-pill { width: 15%; }
 table.evencols td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a report that takes more than a moment: "Searching… N s" with Stop, and the results it will replace dimmed (from LogDirector) */
+.qbusy { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.qbusy[hidden] { display: none; }
+.qspin { width: .9rem; height: .9rem; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: qspin .8s linear infinite; }
+.qstop { background: none; border: 0; padding: 0 .1rem; margin: 0; color: var(--bad); font: inherit; font-size: 1rem; line-height: 1; cursor: pointer; }
+.qstop:hover { filter: brightness(1.2); }
+.qstop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.qbusy.stopped .qspin, .qbusy.stopped .qstop { display: none; }
+@keyframes qspin { to { transform: rotate(360deg); } }
+.qstale .card > .body, .qtiles.qstale > * { opacity: .45; transition: opacity .2s; }   /* the results only: the headers and the filter box stay bright */
+@media (prefers-reduced-motion: reduce) { .qspin { animation: none; border-top-color: var(--border); border-color: var(--accent); } .qstale .card > .body, .qtiles.qstale > * { transition: none; } }

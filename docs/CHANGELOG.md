@@ -1,5 +1,31 @@
 # Changelog
 
+## [v59] - 2026-11-29 — Flows: "Searching… N s" with Stop, ported from LogDirector
+
+### Added
+- **A Flows report that takes more than a moment (0.7 s) shows "Searching… N s" and a red ✕ next to the menus.** Long ranges (hours read from their files for the first time) and the two rounds of deduplication across the cluster can take a minute or more. Before, the page showed the old report with no sign that anything was happening. Now:
+  - The tiles, the chart and the list dim while the report loads. The headers and the filter box stay bright.
+  - **✕** stops the report: the browser drops the request, and the node stops asking the others, since those calls follow the request. What was shown before stays, and the indicator says *Stopped*.
+  - Changing the range, grouping, measure or filter while a report is running drops it and starts the new one. Before, the old one ran on to the end and its answer was thrown away.
+  - Asking for the same report again lets the running one finish.
+  - The refresh every 15 seconds is skipped while a report is out. When the refresh itself is slow it shows the counter without dimming, because the results on screen are still right.
+  - Leaving the page drops a report that is still running.
+- The code, styles and wording are LogDirector's (Logs page): `busyStart`/`busyEnd`/`stop` in `webui/app/flow.js`, and the `.qbusy`/`.qspin`/`.qstop`/`.qstale` styles. A quick report shows nothing, so the page does not flicker.
+- `api()` in `core.js` takes an abort signal as its sixth argument; existing callers are unchanged. `selectTab` calls a page's `leave()` when one exists, as in LogDirector.
+- Help: the Flows topic describes the indicator and Stop.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- **A real daemon with real PAM and NetFlow v5 test flows, in Chromium (light and dark).** To make reports slow on demand, the browser held `/api/flow/report` back for 4 s.
+  - A fast load showed nothing.
+  - 0.3 s into a slow one there was still nothing; at 2.3 s the page showed "Searching… 2 s" with ✕, and the three result areas were dimmed.
+  - ✕ dropped the request (`net::ERR_ABORTED`), showed *Stopped*, undimmed, and left the earlier rows.
+  - A second filter typed while one was out dropped the first and counted again from 0. When it finished, the indicator went away and its single row was drawn.
+  - Leaving the page mid-report dropped the request.
+
+### Not verified
+- That a node stops working on its share when the request is dropped mid-report. The fan-out uses the request's context, so calls to other nodes are cancelled. A node already reading its own store finishes that read. This was not measured with a really slow store here.
+
 ## [v58] - 2026-11-28 — an exporter shows only under the gateway it was heard on; node= in the Flows and Topology filters
 
 ### Fixed
