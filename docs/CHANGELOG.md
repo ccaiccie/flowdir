@@ -1,5 +1,39 @@
 # Changelog
 
+## [v67] - 2026-11-30 — Faster flow reports on busy collectors, fewer "context deadline exceeded"; the Traceroute popup fits
+
+### Changed
+- **A report with a chart is made in two passes when the range is in memory** (`flow_query.go`, `seriesOf` in `flow_qpar.go`). The first pass adds up the groups as a report without a chart would, with the compact maps; the second builds the per-minute series of only the groups the answer carries (limit × 3). One pass kept a series for every group, about a million of them for a busy 15 minutes by conversation, to send 60. The Flows page always asks for the chart, so this is every report it makes. Ranges with hours only on disk still take one pass (two would read the files twice).
+- **The cluster asks the other nodes first, then answers itself while they work** (`fan`, `flow_cluster.go`). It answered itself first, so every round took this node's time plus the slowest other node's; a deduplicated report has two rounds.
+- **Fewer nodes left out of a report with "context deadline exceeded":**
+  - A node has 20 s to answer each round of a report over up to 6 hours (was 10 s). A whole report can take up to 50 s (was 30 s) before it gives up on a node.
+  - A cluster reply over 32 KB is sent gzipped when the asker takes gzip. Go's client asks for it by itself and unpacks it, so a v66 node asking a v67 one gets it too, and a v66 node answers as before. A dedupe digest is up to 100,000 entries, several MB of JSON, and each round opens a new connection, which across a WAN link has to ramp its send window up from the start.
+  - The second round sends each node only the losers of its own exporters (from the exporter list the report already asks every node for). Every node was sent the losers of every exporter in the cluster. A node whose exporters are not known still gets them all. The message's form is unchanged.
+- **The dedupe digest is cheaper** (`digestRefs`, `digestOut`): the counts are kept in the map and not behind a pointer per flow (a million allocations), the map's key holds no pointer (the garbage collector no longer scans it), and its biggest 100,000 are picked by selection, not by sorting all of them. What goes over the wire is unchanged, so v66 and v67 nodes work together.
+- Rows with the same count are ordered by every field of the group, not only by address, so the order (and which of two equal groups is cut at the limit) is the same on every run. Services and interfaces came out in map order.
+- **Right-click ▸ Traceroute:** the hops have their own table (the name, then the address under it) in a wider popup, and the table scrolls sideways in a narrow window. It used the Flows table, whose fixed columns were at least 62rem wide in a 34rem popup: long hop names ran over Loss and Sent, and Last to Worst were cut off. The mtr text that repeated the hops folds away under "Raw output".
+
+### Verified
+- gofmt, `go vet ./...`, `go test -race -count=1 ./...`, and `node --check` of every script.
+- New tests: `TestSeriesTwoPassSameAnswer` gives the same answer from one pass and from two, for every grouping, for minute and hour buckets, two steps each, with no filter and two filters, with dedupe losers. It found the unstable order of equal rows, which is fixed.
+- Benchmarks (`flow_minbench_test.go`), one node, 15 minutes at the per-minute key cap (100,000 keys a minute), 2 cores:
+
+  | Query | v66 | v67 |
+  |---|---|---|
+  | by conversation, chart | 2.05 s | 0.83 s |
+  | by conversation, chart, dedupe | 3.18 s | 1.80 s |
+  | by host, chart, dedupe | 4.55 s | 2.07 s |
+  | by service, chart, dedupe | 1.77 s | 1.41 s |
+
+- **A live two-node cluster** fed by IPFIX: two exporters, one to each node, sending the same 100,000 conversations a minute for 5 minutes (1,000,000 records, deduplicated to 500,000 flows). The Flows page's query (`by=conversation&range=15m&series=1`) took 1.4–1.6 s on v66 and 1.0–1.2 s on v67 once warm, with the same totals. Both nodes shared one 2-core machine, so asking the nodes in parallel could not show its full gain.
+- New tests: `TestLosersForOnlyTheNodesExporters`; `TestFlowReplyGzip` (gzipped only when big and asked for, decodes the same, and Go's plain client unpacks it as a v66 node would); the timeouts in `TestRangeScaledTimeouts`.
+- On the live cluster, the same report gave the same totals with both nodes on v67, both on v66, and each mixed way (a v67 node asking a v66 one and the reverse).
+- The Traceroute popup in headless Chromium, light and dark, with 12 hops and long names: the table fits the popup at 1280 px, no hop name reaches the Loss column, it scrolls at 700 px; Ping is unchanged.
+
+### Not verified
+- Whether the lbuch nodes timed out from their own work or from the WAN link: neither was measured on them. If a node still does not answer within 20 s, the report's node times show how long each one took.
+- Your cluster's numbers: the gain depends on how many keys a minute your nodes hold and how many nodes and exporters there are. The report's node times (the count beside the results) show where the time goes.
+
 ## [v66] - 2026-11-30 — VXLAN: the traffic inside the tunnels, by VNI and by tunnel
 
 ### Added

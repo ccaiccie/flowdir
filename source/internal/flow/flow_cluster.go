@@ -1,11 +1,13 @@
 package flow
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +44,7 @@ type flowQueryReply struct {
 	Status    *FlowNodeStatus    `json:"status,omitempty"`
 	Digest    *FlowDigest        `json:"digest,omitempty"`
 	Exps      *flowExps          `json:"exps,omitempty"`
+	node      string             // which node answered ("" for this one): set by fan, not sent
 }
 
 // flowPeerRoutes are the collector's answers on the cluster port (SetRoutes).  They answer for this node's collector (flowSvc),
@@ -132,10 +135,27 @@ func handleFlowQuery(rw http.ResponseWriter, r *http.Request, caller cluster.Clu
 		core.JsonError(rw, http.StatusBadRequest, "bad op")
 		return
 	}
+	writeFlowReply(rw, r, rep)
+}
+
+// writeFlowReply sends a reply to a cluster query, compressed when it is big and the asker takes gzip (Go's client asks for it
+// by itself and unpacks it, v66 nodes included).  A digest is up to 100,000 entries, several MB of JSON: across a WAN link each
+// round started a new connection that had to ramp up its send window to carry it.
+func writeFlowReply(rw http.ResponseWriter, r *http.Request, rep flowQueryReply) {
 	b, _ := json.Marshal(rep)
 	rw.Header().Set("Content-Type", "application/json")
-	rw.Write(b)
+	if len(b) < flowGzipMin || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		rw.Write(b)
+		return
+	}
+	rw.Header().Set("Content-Encoding", "gzip")
+	zw, _ := gzip.NewWriterLevel(rw, gzip.BestSpeed)
+	zw.Write(b)
+	zw.Close()
 }
+
+// flowGzipMin: a smaller reply goes as it is (compressing it costs more than it saves).
+const flowGzipMin = 32 << 10
 
 // otherPeers are the members besides this node.
 func (s *FlowService) otherPeers() []cluster.ClusterPeer {
@@ -242,9 +262,15 @@ func (s *FlowService) fanName() string {
 // fan asks every node (this one directly) and returns the answers, and how long each node took.  An unreachable node is
 // reported, not fatal.
 func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQueryReply, errs []NodeError, nodes int, times []NodeTime) {
+	return s.fanEach(ctx, func(string) flowQueryMsg { return m })
+}
+
+// fanEach is fan with a message for each node: msg(addr) for the other nodes, msg("") for this one.  Each reply says which node it
+// came from (node).
+func (s *FlowService) fanEach(ctx context.Context, msg func(node string) flowQueryMsg) (reps []flowQueryReply, errs []NodeError, nodes int, times []NodeTime) {
 	local := func() flowQueryReply {
 		var r flowQueryReply
-		m := m
+		m := msg("")
 		if m.Op == "query" || m.Op == "digest" || m.Op == "exps" {
 			q, here := s.forNode(m.Query)
 			if !here { // node= names another node: nothing here (exps: none, and that is known)
@@ -276,53 +302,79 @@ func (s *FlowService) fan(ctx context.Context, m flowQueryMsg) (reps []flowQuery
 	peers := s.otherPeers()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	start := time.Now()
-	reps = append(reps, local())
-	times = append(times, NodeTime{s.fanName(), time.Since(start).Milliseconds()})
+	var peerReps []flowQueryReply
+	var peerTimes []NodeTime
+	// the other nodes are asked first and this one answers while they work: answering here first made every round this node's time
+	// plus the slowest other node's, not the slower of the two
 	for _, p := range peers {
 		wg.Add(1)
 		go func(p cluster.ClusterPeer) {
 			defer wg.Done()
+			m := msg(p.Addr)
 			to := flowRoundTimeout(m.Query.From, m.Query.To)
 			cctx, cancel := context.WithTimeout(ctx, to)
 			defer cancel()
 			var r flowQueryReply
 			t0 := time.Now()
 			err := s.cl.Call(cctx, p, "POST", "/cluster/flow/query", m, &r, to)
+			r.node = p.Addr
 			mu.Lock()
 			defer mu.Unlock()
-			times = append(times, NodeTime{p.Addr, time.Since(t0).Milliseconds()})
+			peerTimes = append(peerTimes, NodeTime{p.Addr, time.Since(t0).Milliseconds()})
 			if err != nil {
 				errs = append(errs, NodeError{p.Addr, err.Error()})
 				return
 			}
-			reps = append(reps, r)
+			peerReps = append(peerReps, r)
 		}(p)
 	}
+	start := time.Now()
+	reps = append(reps, local()) // this node's answer stays first
+	times = append(times, NodeTime{s.fanName(), time.Since(start).Milliseconds()})
 	wg.Wait()
+	reps = append(reps, peerReps...)
+	times = append(times, peerTimes...)
 	sort.Slice(errs, func(i, j int) bool { return errs[i].Node < errs[j].Node })
 	return reps, errs, len(peers) + 1, times
 }
 
-// oneExporter asks every node which exporters it has for the range, and says whether the cluster as a whole has at most one.  A node
-// that does not answer, or does not know (an hour only on disk that has not been looked at yet, or an older version), makes the
-// answer no.
-func (s *FlowService) oneExporter(ctx context.Context, q FlowQuery) bool {
+// nodeExps asks every node which exporters it has for the range.  one says the cluster as a whole has at most one; by is each node's
+// exporters ("" for this node), and a node that did not answer or does not know (an hour only on disk not looked at yet, or an older
+// version) is not in it.
+func (s *FlowService) nodeExps(ctx context.Context, q FlowQuery) (one bool, by map[string]map[netip.Addr]struct{}) {
 	q.Losers = nil
 	reps, errs, _, _ := s.fan(ctx, flowQueryMsg{Op: "exps", Query: q})
-	if len(errs) > 0 {
-		return false
-	}
 	seen := map[netip.Addr]struct{}{}
+	by = map[string]map[netip.Addr]struct{}{}
+	one = len(errs) == 0
 	for _, r := range reps {
 		if r.Exps == nil || r.Exps.Unknown {
-			return false
+			one = false
+			continue
 		}
+		m := map[netip.Addr]struct{}{}
 		for _, a := range r.Exps.Addrs {
 			seen[a] = struct{}{}
+			m[a] = struct{}{}
+		}
+		by[r.node] = m
+	}
+	return one && len(seen) <= 1, by
+}
+
+// losersFor is the part of losers a node needs: the ones of its own exporters.  A node whose exporters are not known gets them all.
+// Every node was sent the whole list, the losers of every exporter in the cluster, in the query of the second round.
+func losersFor(losers []flowLoser, exps map[netip.Addr]struct{}, known bool) []flowLoser {
+	if !known {
+		return losers
+	}
+	var out []flowLoser
+	for _, l := range losers {
+		if _, ok := exps[l.Exp]; ok {
+			out = append(out, l)
 		}
 	}
-	return len(seen) <= 1
+	return out
 }
 
 // Report is the cluster-wide answer to a query, with how long each node took (both rounds, when deduplicating takes two).
@@ -330,7 +382,12 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 	deduped, cut := false, false
 	var errs0 []NodeError
 	var times0 []NodeTime
-	if dedupes(q) && s.oneExporter(ctx, q) {
+	var exps map[string]map[netip.Addr]struct{}
+	one := false
+	if dedupes(q) {
+		one, exps = s.nodeExps(ctx, q)
+	}
+	if dedupes(q) && one {
 		// one exporter in the whole cluster for this range: no flow is reported twice, so there is nothing to deduplicate
 		deduped = true
 	} else if dedupes(q) {
@@ -349,7 +406,15 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 		q.Losers = chooseLosers(ds)
 		deduped = true
 	}
-	reps, errs, n, times := s.fan(ctx, flowQueryMsg{Op: "query", Query: q})
+	all := q.Losers
+	reps, errs, n, times := s.fanEach(ctx, func(node string) flowQueryMsg {
+		qq := q
+		if len(all) > 0 {
+			e, known := exps[node]
+			qq.Losers = losersFor(all, e, known)
+		}
+		return flowQueryMsg{Op: "query", Query: qq}
+	})
 	if len(errs) == 0 {
 		errs = errs0
 	}

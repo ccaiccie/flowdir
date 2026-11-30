@@ -168,13 +168,13 @@ func TestRangeScaledTimeouts(t *testing.T) {
 	for _, c := range []struct {
 		span int64
 		want time.Duration
-	}{{h, 10 * time.Second}, {6 * h, 10 * time.Second}, {24 * h, 30 * time.Second}, {7 * 24 * h, 30 * time.Second}, {30 * 24 * h, 100 * time.Second}} {
+	}{{h, 20 * time.Second}, {6 * h, 20 * time.Second}, {24 * h, 30 * time.Second}, {7 * 24 * h, 30 * time.Second}, {30 * 24 * h, 100 * time.Second}} {
 		if got := flowRoundTimeout(1000, 1000+c.span); got != c.want {
 			t.Errorf("round timeout for %ds = %v, want %v", c.span, got, c.want)
 		}
 	}
-	if d := FlowReportTimeout(FlowQuery{From: 0, To: 3600}); d != 30*time.Second {
-		t.Errorf("short report timeout %v, want the old 30s", d)
+	if d := FlowReportTimeout(FlowQuery{From: 0, To: 3600}); d != 50*time.Second {
+		t.Errorf("short report timeout %v, want 50s (two rounds of 20s, and 10s)", d)
 	}
 	if d := FlowReportTimeout(FlowQuery{From: 0, To: 90 * 86400}); d != 210*time.Second {
 		t.Errorf("long report timeout %v", d)

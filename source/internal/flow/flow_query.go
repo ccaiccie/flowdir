@@ -306,6 +306,35 @@ type groupKey struct {
 	VNI       uint32 // the key's form: VNI plus one, 0 = not VXLAN
 }
 
+// less orders groups with the same count, every field in turn: which of two equal groups is sent, when the list is cut between them,
+// is the same on every run (only the address was compared, and groups without one, services and interfaces, came in map order).
+func (g groupKey) less(o groupKey) bool {
+	if c := g.A.Compare(o.A); c != 0 {
+		return c < 0
+	}
+	if c := g.B.Compare(o.B); c != 0 {
+		return c < 0
+	}
+	if c := g.Exp.Compare(o.Exp); c != 0 {
+		return c < 0
+	}
+	switch {
+	case g.P1 != o.P1:
+		return g.P1 < o.P1
+	case g.P2 != o.P2:
+		return g.P2 < o.P2
+	case g.Proto != o.Proto:
+		return g.Proto < o.Proto
+	case g.If != o.If:
+		return g.If < o.If
+	case g.Dir != o.Dir:
+		return g.Dir < o.Dir
+	case g.AS != o.AS:
+		return g.AS < o.AS
+	}
+	return g.VNI < o.VNI
+}
+
 var FlowGroupings = []string{"src", "dst", "host", "conversation", "flow", "service", "protocol", "exporter", "interface", "src_as", "dst_as", "vni", "vtep"}
 
 func validFlowBy(by string) bool {
@@ -538,10 +567,18 @@ func (s *FlowStore) Query(q FlowQuery) FlowAnswer {
 	}
 	// what is in memory is read under the lock; the hours that are only on disk after it (the collector is not held up by the disk)
 	mem, cold := splitCold(refs)
-	acc := s.accumulate(&q, lose, step, mem)
+	// a series over buckets all in memory is made in two passes: the groups first, as a report without a series (the compact maps,
+	// no series per group), then the series of only the groups the answer carries.  One pass kept a series for every group, a million
+	// of them for a busy quarter of an hour by conversation, to send 60.
+	twoPass := seriesTwoPass && step > 0 && q.By != "" && len(cold) == 0
+	accStep := step
+	if twoPass {
+		accStep = 0
+	}
+	acc := s.accumulate(&q, lose, accStep, mem, twoPass)
 	s.mu.RUnlock()
 	if len(cold) > 0 {
-		acc.merge(s.accumulate(&q, lose, step, cold))
+		acc.merge(s.accumulate(&q, lose, step, cold, false))
 	}
 	acc.finish(q.By)
 	ans.Approx = ans.Approx || acc.approx
@@ -564,13 +601,26 @@ func (s *FlowStore) Query(q FlowQuery) FlowAnswer {
 			if a != b {
 				return a > b
 			}
-			return all[i].g.A.Less(all[j].g.A)
+			return all[i].g.less(all[j].g)
 		})
 		if len(all) > keep {
 			all, ans.Cut = all[:keep], true
 		}
 		for _, e := range all {
 			ans.Rows = append(ans.Rows, FlowRow{Key: e.g.dims(q.By), Bytes: e.v.Bytes, Packets: e.v.Packets, Flows: e.v.Flows})
+		}
+		if twoPass {
+			want := map[groupKey]struct{}{}
+			for i, e := range all {
+				if i >= limit*3 {
+					break
+				}
+				want[e.g] = struct{}{}
+			}
+			s.mu.RLock()
+			acc.tot, acc.per = s.seriesOf(&q, lose, step, mem, want)
+			s.mu.RUnlock()
+			per = acc.per
 		}
 		if step > 0 {
 			n := limit * 3
@@ -583,6 +633,9 @@ func (s *FlowStore) Query(q FlowQuery) FlowAnswer {
 		}
 	}
 	if step > 0 {
+		if twoPass {
+			tot = acc.tot
+		}
 		ans.Series = append([]FlowSeries{{Points: pointsOf(tot)}}, ans.Series...)
 	}
 	return ans
@@ -638,9 +691,21 @@ func dedupes(q FlowQuery) bool {
 	return !q.NoDedupe && q.By != "exporter" && q.By != "interface" && q.By != "vni" && q.By != "vtep"
 }
 
+// dk is a digest key: a flow's hash and its exporter, the exporter as bytes and not a netip.Addr (which holds a pointer): a map of a
+// million keys with no pointer in them is not scanned by the garbage collector.
 type dk struct {
-	h uint64
-	e netip.Addr
+	h   uint64
+	e   [16]byte
+	is4 bool
+}
+
+func dkOf(h uint64, a netip.Addr) dk { return dk{h, a.As16(), a.Is4()} }
+
+func (k dk) exp() netip.Addr {
+	if k.is4 {
+		return netip.AddrFrom16(k.e).Unmap()
+	}
+	return netip.AddrFrom16(k.e)
 }
 
 // splitCold separates the refs in memory from the hours that are only on disk.
@@ -668,17 +733,23 @@ func (s *FlowStore) Digest(q FlowQuery) FlowDigest {
 	return digestOut(ms)
 }
 
-// digestRefs adds up what each exporter counted of each flow in refs, one map per worker.
-func (s *FlowStore) digestRefs(q FlowQuery, refs []bucketRef) []map[dk]*digestEnt {
+// digestRefs adds up what each exporter counted of each flow in refs, one map per worker.  The counts are kept in the map, not behind
+// a pointer per flow: a busy quarter of an hour has a million or more, and a pointer each was a million allocations for the
+// collector to scan.
+func (s *FlowStore) digestRefs(q FlowQuery, refs []bucketRef) []map[dk]digestBP {
 	empty := q.Filter.empty()
 	w := workersFor(refs)
-	ms := make([]map[dk]*digestEnt, w)
+	ms := make([]map[dk]digestBP, w)
 	runWorkers(len(refs), w, func(wi, i int) {
+		b := s.bucketOf(refs[i])
 		if ms[wi] == nil { // made here, on the worker's own goroutine (flow_qpar.go says why)
-			ms[wi] = map[dk]*digestEnt{}
+			n := 0
+			if b != nil {
+				n = len(b.M)
+			}
+			ms[wi] = make(map[dk]digestBP, n)
 		}
 		m := ms[wi]
-		b := s.bucketOf(refs[i])
 		if b == nil {
 			return
 		}
@@ -686,51 +757,72 @@ func (s *FlowStore) digestRefs(q FlowQuery, refs []bucketRef) []map[dk]*digestEn
 			if !k.Src.IsValid() || (!empty && !q.Filter.match(k)) {
 				continue
 			}
-			h := tupleHash(k)
-			e := m[dk{h, k.Exp}]
-			if e == nil {
-				e = &digestEnt{H: h, Exp: k.Exp}
-				m[dk{h, k.Exp}] = e
-			}
+			x := dkOf(tupleHash(k), k.Exp)
+			e := m[x]
 			e.B += v.Bytes
 			e.P += v.Packets
+			m[x] = e
 		}
 	})
 	return ms
 }
 
-func digestOut(ms []map[dk]*digestEnt) FlowDigest {
-	var m map[dk]*digestEnt
+type digestBP struct{ B, P uint64 }
+
+// digestOut is the digest of the workers' maps: the maxDigestEnts biggest by bytes, picked without sorting all of them.
+func digestOut(ms []map[dk]digestBP) FlowDigest {
+	var m map[dk]digestBP
 	for _, o := range ms {
-		if m == nil {
-			m = o
+		if o == nil {
 			continue
 		}
+		if m == nil || len(o) > len(m) {
+			m, o = o, m // the others are added into the biggest
+		}
 		for k, e := range o {
-			if d := m[k]; d != nil {
-				d.B += e.B
-				d.P += e.P
-			} else {
-				m[k] = e
-			}
+			d := m[k]
+			d.B += e.B
+			d.P += e.P
+			m[k] = d
 		}
 	}
-	if m == nil {
-		m = map[dk]*digestEnt{}
+	out := FlowDigest{}
+	if len(m) <= maxDigestEnts {
+		out.Ents = make([]digestEnt, 0, len(m))
+		for k, e := range m {
+			out.Ents = append(out.Ents, digestEnt{H: k.h, Exp: k.exp(), B: e.B, P: e.P})
+		}
+		return out
 	}
-	out := FlowDigest{Ents: make([]digestEnt, 0, len(m))}
+	bs := make([]uint64, 0, len(m))
 	for _, e := range m {
-		out.Ents = append(out.Ents, *e)
+		bs = append(bs, e.B)
 	}
-	if len(out.Ents) > maxDigestEnts {
-		sort.Slice(out.Ents, func(i, j int) bool { return out.Ents[i].B > out.Ents[j].B })
-		out.Ents, out.Cut = out.Ents[:maxDigestEnts], true
+	thr := nthLargest(bs, maxDigestEnts) // the smallest of the biggest maxDigestEnts
+	out.Ents, out.Cut = make([]digestEnt, 0, maxDigestEnts), true
+	var ties []digestEnt
+	for k, e := range m {
+		switch {
+		case e.B > thr:
+			out.Ents = append(out.Ents, digestEnt{H: k.h, Exp: k.exp(), B: e.B, P: e.P})
+		case e.B == thr:
+			ties = append(ties, digestEnt{H: k.h, Exp: k.exp(), B: e.B, P: e.P})
+		}
 	}
+	if n := maxDigestEnts - len(out.Ents); n < len(ties) {
+		// which of the equal ones go in is the same on every node and every run
+		sort.Slice(ties, func(i, j int) bool {
+			if ties[i].H != ties[j].H {
+				return ties[i].H < ties[j].H
+			}
+			return ties[i].Exp.Less(ties[j].Exp)
+		})
+		ties = ties[:n]
+	}
+	out.Ents = append(out.Ents, ties...)
 	return out
 }
 
-// chooseLosers takes the nodes' digests and names, for each flow more than one exporter reported, the exporters whose reports are
-// left out.
 func chooseLosers(ds []FlowDigest) []flowLoser {
 	per := map[uint64][]digestEnt{}
 	for _, d := range ds {

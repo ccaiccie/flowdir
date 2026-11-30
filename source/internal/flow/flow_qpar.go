@@ -656,12 +656,13 @@ func runWorkers(n, w int, fn func(worker, i int)) {
 }
 
 // accumulate gathers a query over refs, in parallel when it is big, and from the cache for the hours it has.
-func (s *FlowStore) accumulate(q *FlowQuery, lose map[flowLoser]struct{}, step int64, refs []bucketRef) *qAcc {
+// exact leaves out the hourly biggest-groups-only shortcut: the first pass of a series, whose answer must be what one pass gave.
+func (s *FlowStore) accumulate(q *FlowQuery, lose map[flowLoser]struct{}, step int64, refs []bucketRef, exact bool) *qAcc {
 	var hitAccs []*qAcc
 	var ck *qcacheKey
 	useTrunc := false
 	if step == 0 && qcache != nil {
-		if highCard(q.By) {
+		if highCard(q.By) && !exact {
 			nh := 0
 			for _, r := range refs {
 				if r.span == 3600 {
@@ -891,7 +892,7 @@ func flowRoundTimeout(from, to int64) time.Duration {
 	span := to - from
 	switch {
 	case span <= 6*3600:
-		return 10 * time.Second
+		return 20 * time.Second // 10 s was too short for a busy node far away: its answer was left out ("context deadline exceeded")
 	case span <= 7*86400:
 		return 30 * time.Second
 	}
@@ -947,4 +948,70 @@ func (s *FlowStore) rangeExporters(q FlowQuery) flowExps {
 		}
 	}
 	return out
+}
+
+// seriesTwoPass: a series is made in two passes (Query).  A var so a test can compare the answer with the one pass it replaced.
+var seriesTwoPass = true
+
+// seriesOf is the second pass of a series: the total in each slot, and the slots of only the groups in want.  It sees each key as
+// accBucket does with a step (the same filter, the same losers, the same folded keys), so the series are what one pass made.
+// s.mu is held (read).
+func (s *FlowStore) seriesOf(q *FlowQuery, lose map[flowLoser]struct{}, step int64, refs []bucketRef, want map[groupKey]struct{}) (map[int64]flowVal, map[groupKey]map[int64]flowVal) {
+	w := workersFor(refs)
+	tots := make([]map[int64]flowVal, w)
+	pers := make([]map[groupKey]map[int64]flowVal, w)
+	empty := q.Filter.empty()
+	runWorkers(len(refs), w, func(wi, i int) {
+		if tots[wi] == nil {
+			tots[wi], pers[wi] = map[int64]flowVal{}, map[groupKey]map[int64]flowVal{}
+		}
+		tot, per := tots[wi], pers[wi]
+		r := refs[i]
+		b := s.bucketOf(r)
+		if b == nil {
+			return
+		}
+		for k, v := range b.M {
+			if !empty && !q.Filter.match(k) {
+				continue
+			}
+			if lose != nil && k.Src.IsValid() {
+				if _, ok := lose[flowLoser{tupleHash(k), k.Exp}]; ok {
+					continue
+				}
+			}
+			spreadAdd(tot, b.TS, r.span, step, v)
+			if !k.Src.IsValid() && !k.Dst.IsValid() && q.By != "exporter" {
+				continue
+			}
+			emit(q.By, k, func(g groupKey) {
+				if _, ok := want[g]; !ok {
+					return
+				}
+				m := per[g]
+				if m == nil {
+					m = map[int64]flowVal{}
+					per[g] = m
+				}
+				spreadAdd(m, b.TS, r.span, step, v)
+			})
+		}
+	})
+	tot, per := map[int64]flowVal{}, map[groupKey]map[int64]flowVal{}
+	for wi := range tots {
+		mergeInto(&tot, tots[wi])
+		for g, m := range pers[wi] {
+			d := per[g]
+			if d == nil {
+				d = map[int64]flowVal{}
+				per[g] = d
+			}
+			for t, v := range m {
+				c := d[t]
+				c.add(v)
+				d[t] = c
+			}
+		}
+	}
+	return tot, per
 }
