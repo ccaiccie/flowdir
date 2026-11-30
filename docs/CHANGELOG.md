@@ -1,5 +1,34 @@
 # Changelog
 
+## [v68] - 2026-11-30 — Updates fetched in pieces, saved searches on the Flow page; the Top header and the Traceroute popup hold still
+
+### Added
+- **Saved searches on the Flow page** (`flow_saved.go`), as on LogDirector's Logs page. The bookmark right after the filter box lists them and opens one (filled when the page shows a saved search); the disk beside it saves what the page shows (filter, range, grouping and measure) under a name. With a saved search open, the disk's dialog renames or deletes it. They are kept in `settings.flow.saved`, so every user and node sees the same list; up to 200. A filter the reports would refuse is refused when it is saved. Read-only users can open them but not save or delete. API: `GET` and `PUT /api/flow/saved`.
+
+### Changed
+- **A new release reaches every node over a lossy link** (`srcfetch.go`). A node that took the new source from another one asked for the whole archive in one request, with 60 s (and only 40 s of its update turn) to get it. A link that drops packets cut or stalled that one transfer, the node marked the version as failed, and the cluster held the rolling update. Now:
+  - A node starts fetching a newer release as soon as another node offers it, in the background, without waiting for its turn. By its turn the release is usually already there.
+  - It fetches the archive in 256 KB pieces (`POST /cluster/source/chunk`). Each piece has 30 s and 4 tries. A round that gives up is tried again after 5 s, then up to 1 min, from where it stopped: what has arrived is kept in a part file in the state directory (`update/fetch/`), so nothing is fetched twice, even after a restart.
+  - Any node that has the same release can serve the next pieces (the archive's SHA-256 is the same on all of them, `GET /cluster/source/info`), so a bad link to one node is worked around.
+  - The whole archive is checked against its SHA-256 before it is staged.
+  - When its turn comes and the release is not all there yet, the node waits ("fetching vN from the other nodes") instead of failing, and the nodes after it do not wait for a node that is still fetching.
+  - Update ▸ Nodes and `--update-status` show "fetching vN 42%" (and "trying again: …" after a failed round).
+  - From a node older than this one (no pieces), it still takes the whole archive, now with 5 minutes.
+- **The Top card's header holds still.** The filter box sat between two spacers, so it moved whenever the title (Top Conversations, Top VXLAN Tunnels…), the nodes' state or the CSV button changed. The header now has three zones with fixed widths: the box (and the bookmark and disk) stays where it is, and a long title or state is cut short.
+- **Right-click ▸ Traceroute:** the **Close** button stays inside the popup in a short window. The hops table scrolls instead, and Close has the focus when the popup opens, so Esc or Enter closes it.
+
+### Verified
+- Tests (`fetch_test.go`) through a proxy that cuts connections: the old whole pull fails where the pieces get through; a link that cuts most connections still delivers the release byte for byte; a stopped fetch resumes where it stopped; a wrong SHA-256 is refused; a dead node is skipped for the next one; a node older than this one is fetched from whole; the background fetch starts by itself and the rolling order does not wait for a node that is fetching.
+- `TestFlowSavedSearchesWeb`: save, list, a bad filter, range, grouping or measure refused, rename, rename onto a taken name refused, delete, without the CSRF token refused.
+- Live, two nodes with 15% of the packets from one dropped: the second node fetched the next release in the background, in pieces, while the first updated, then updated from its own copy after the soak.
+- In Chromium on a live node: save a search, the bookmark fills, a change empties it, open it from the list, delete it. The Top header at 950 to 1600 px wide with four groupings, with and without rows: the filter box and its buttons do not move.
+- `gofmt`, `go vet ./...`, `go test -race ./...`, `node --check` of every script.
+
+### Not verified
+- A real lossy WAN link. The test machine has no `tc netem`, and on loopback even 15% packet loss (dropped with iptables) did not break the old whole-archive transfer, so the live run could not show the old failure. The proxy tests above do: they cut connections the way a lossy link does, and the old transfer fails there while the pieces get through.
+- The nodes running v67 and older still use the whole-archive pull when they fetch from each other. The pieces start helping from the update *after* this one (a v68 node fetching v69). This update itself still goes out the old way to the nodes that fetch it from others: if a node fails it, `--update` on that node with the archive gets it there.
+
+
 ## [v67] - 2026-11-30 — Faster flow reports on busy collectors, fewer "context deadline exceeded"; the Traceroute popup fits
 
 ### Changed

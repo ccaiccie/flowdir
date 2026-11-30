@@ -49,6 +49,7 @@ VIEWS.flow = (() => {
 
   let tiles, chartBox, tableBox, rangeSel, metricSel, bySel, filterIn;
   let seq = 0, exporters = [], inflight = null, inflightKey = "", busyEl, busyText;
+  let saved = [], savedBtn, saveBtn, savedMenu;   // the saved searches (settings.flow.saved, shared); the bookmark, the disk, the bookmark's list
   // A load that takes longer than BUSY_MS shows "Searching… N s" with Stop in the toolbar, and what it is replacing is dimmed until
   // the new answer comes in; a quick one shows nothing, so the page does not flicker (as on LogDirector's Logs page).
   const BUSY_MS = 700;
@@ -232,7 +233,12 @@ VIEWS.flow = (() => {
       tile("t3", "Flows", count(t.flows), r.deduplicated ? "each counted once" : "every exporter's"),
       tile("t4", "Exporters", String(new Set(live.map((e) => e.addr)).size), "sent in this range"));
     const c = chart(r, rows);
-    const head = (title, extra, csv, mid) => h("header", { class: "bar" }, h("h2", {}, tc(title)), extra, h("span", { class: "grow" }), mid || null, mid ? h("span", { class: "grow" }) : null, csv ? csvButton(title, csv) : null);
+    // with a middle (the filter box): three zones, the two sides of equal width, so the box stays where it is whatever the title,
+    // the nodes' state or the CSV button beside it (that one hidden in place when there is nothing to save)
+    const head = (title, extra, csv, mid) => mid
+      ? h("header", { class: "bar qtopbar" }, h("span", { class: "qtb-left" }, h("h2", {}, tc(title)), extra), mid,
+        h("span", { class: "qtb-right" }, csv ? csvButton(title, csv) : h("span", { class: "qinvis" }, csvButton(title, () => []))))
+      : h("header", { class: "bar" }, h("h2", {}, tc(title)), extra, h("span", { class: "grow" }), csv ? csvButton(title, csv) : null);
     clear(chartBox).append(h("div", { class: "card" }, head("Traffic over time", null, c.csv),
       h("div", { class: "body" }, c.csv ? c.svg : c)));
     const nodeErr = (r.node_errors || []).length ? h("span", { class: "bad-text small", title: r.node_errors.map((e) => e.node + ": " + e.error).join("\n") }, " " + r.node_errors.length + " of " + r.nodes + " nodes did not answer") : null;
@@ -260,8 +266,110 @@ VIEWS.flow = (() => {
       : h("div", { class: "empty" }, "No flows in this range.");
     // the filter box lives in this card's header, which is built again on every report: keep the cursor where it was
     const typingNow = document.activeElement === filterIn, at0 = filterIn.selectionStart, at1 = filterIn.selectionEnd;
-    clear(tableBox).append(h("div", { class: "card" }, head("Top " + byName, [nodeErr, nodeSt, note], rows.length ? csvRows : null, h("span", { class: "qfiltbox" }, filterIn)), h("div", { class: "body flush" }, body)));
+    clear(tableBox).append(h("div", { class: "card" }, head("Top " + byName, [nodeErr, nodeSt, note], rows.length ? csvRows : null, h("span", { class: "qfiltbox" }, filterIn, savedBtn, saveBtn)), h("div", { class: "body flush" }, body)));
     if (typingNow) { filterIn.focus(); try { filterIn.setSelectionRange(at0, at1); } catch (_) { /* not a text box */ } }
+  }
+
+  // ── saved searches (settings.flow.saved, shared): the bookmark lists them and opens one, the disk names what the page shows; both
+  // sit right after the filter box, the bookmark first (as on LogDirector's Logs page) ──
+  const savedOf = () => ({ filter: kept.filter.trim(), range: kept.range, by: kept.by, metric: kept.metric });
+  const DEF = { range: "15m", by: "conversation", metric: "bytes", filter: "" };
+  const sameAs = (x) => { const c = savedOf(); return Object.keys(c).every((k) => (x[k] || DEF[k]) === c[k]); };
+  function drawSaved() {
+    if (!savedBtn) return;
+    const cur = saved.find(sameAs);
+    savedBtn.classList.toggle("cur", !!cur);   // a filled bookmark: what the page shows is a saved search
+    savedBtn.title = cur ? "Saved search: " + cur.name : saved.length ? "Saved searches" : "No saved searches";
+    saveBtn.title = cur ? "Rename or delete the saved search " + cur.name : "Save what the page shows, under a name every user sees";
+    saveBtn.hidden = !!(state.session && state.session.read_only);
+    if (savedMenu) openSavedMenu();   // open while the list changed: draw it again
+  }
+  // the list under the bookmark: name, and what it holds below it; ✓ on the one the page shows. Esc, a click elsewhere, the window
+  // losing focus or changing size close it; up and down move through it.
+  function closeSavedMenu(refocus) {
+    if (!savedMenu) return;
+    savedMenu.remove(); savedMenu = null;
+    savedBtn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", savedMenuClick, true);
+    document.removeEventListener("keydown", savedMenuKey, true);
+    window.removeEventListener("blur", closeSavedMenuNow);
+    window.removeEventListener("resize", closeSavedMenuNow);
+    if (refocus && savedBtn.isConnected) savedBtn.focus();
+  }
+  const closeSavedMenuNow = () => closeSavedMenu(false);
+  const savedMenuClick = (e) => { if (savedMenu && !savedMenu.contains(e.target) && !savedBtn.contains(e.target)) closeSavedMenu(false); };
+  const savedMenuKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeSavedMenu(true); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = [...savedMenu.querySelectorAll("button")];
+    if (!items.length) return;
+    e.preventDefault();
+    const i = items.indexOf(document.activeElement);
+    items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  };
+  function openSavedMenu() {
+    const again = !!savedMenu;
+    if (savedMenu) { savedMenu.remove(); savedMenu = null; }
+    const cur = saved.find(sameAs);
+    const list = saved.slice().sort((a, b) => a.name.localeCompare(b.name));
+    savedMenu = h("div", { class: "cv-menu qsaved-menu", role: "menu", "aria-label": "Saved searches" }, list.length
+      ? list.map((x) => h("button", { type: "button", role: "menuitemradio", "aria-checked": String(x === cur), class: x === cur ? "cur" : "",
+        onclick: () => { closeSavedMenu(true); openSaved(x); } }, h("span", { class: "qsaved-name" }, x === cur ? "✓ " + x.name : x.name), h("span", { class: "muted small" }, savedText(x))))
+      : [h("div", { class: "qsaved-none muted small" }, "No saved searches")]);
+    document.body.append(savedMenu);
+    const br = savedBtn.getBoundingClientRect(), r = savedMenu.getBoundingClientRect();
+    savedMenu.style.left = Math.max(4, Math.min(br.right - r.width, window.innerWidth - r.width - 4)) + "px";   // right edge under the bookmark
+    savedMenu.style.top = (br.bottom + r.height + 6 <= window.innerHeight ? br.bottom + 4 : Math.max(4, br.top - r.height - 4)) + "px";
+    savedBtn.setAttribute("aria-expanded", "true");
+    if (again) return;
+    const first = savedMenu.querySelector("button.cur") || savedMenu.querySelector("button");
+    if (first) first.focus();
+    document.addEventListener("click", savedMenuClick, true);
+    document.addEventListener("keydown", savedMenuKey, true);
+    window.addEventListener("blur", closeSavedMenuNow);
+    window.addEventListener("resize", closeSavedMenuNow);
+  }
+  function savedText(x) {
+    const nm = (list, id, def) => (list.find((y) => y[0] === (id || def)) || [, id])[1];
+    return [x.filter || "all traffic", nm(RANGES, x.range, "15m"), nm(BYS, x.by, "conversation"), nm(METRICS, x.metric, "bytes")].join(" · ");
+  }
+  async function loadSaved() {
+    try { saved = (await api("GET", "/api/flow/saved")).saved || []; } catch (_) { saved = []; }
+    drawSaved();
+  }
+  function openSaved(x) {
+    kept.filter = x.filter || ""; kept.range = x.range || "15m"; kept.by = x.by || "conversation"; kept.metric = x.metric || "bytes";
+    filterIn.value = kept.filter; rangeSel.value = kept.range; bySel.value = kept.by; metricSel.value = kept.metric;
+    load();
+  }
+  function saveDialog() {
+    kept.filter = filterIn.value.trim();   // what the box shows, even typed a moment ago
+    const cur = saved.find(sameAs);
+    const name = h("input", { type: "text", value: cur ? cur.name : "", placeholder: "backups at night", spellcheck: "false", autocomplete: "off", maxlength: "64" });
+    const what = h("p", { class: "muted small" }, savedText(savedOf()));
+    const hint = h("span", { class: "hint" });
+    const err = h("span", { class: "bad-text" });
+    const clash = () => saved.find((x) => x.name.toLowerCase() === name.value.trim().toLowerCase());
+    const upd = () => { const c = clash(); hint.textContent = c && c !== cur ? "Replaces the saved search " + c.name + "." : c ? "Saves it again with what the page shows now." : ""; };
+    name.oninput = upd; upd();
+    const call = async (body, close) => {
+      try { saved = (await api("PUT", "/api/flow/saved", body)).saved || []; drawSaved(); close(); }
+      catch (e) { if (e.message !== "unauthenticated") err.textContent = e.message; }
+    };
+    dialog(cur ? "Saved search " + cur.name : "Save this search", (close) => {
+      const form = h("form", { class: "qsaveform", onsubmit: (e) => {
+        e.preventDefault();
+        const n = name.value.trim();
+        if (!n || n.length > 64) { err.textContent = "Name: 1 to 64 characters."; return; }
+        call({ save: { name: n, ...savedOf() }, ...(cur && cur.name.toLowerCase() !== n.toLowerCase() ? { rename: cur.name } : {}) }, close);
+      } },
+      h("div", { class: "grid" }, h("label", { class: "f wide" }, "Name", name, hint)), what,
+      h("div", { class: "toolbar right" }, err, h("span", { class: "grow" }),
+        cur ? h("button", { type: "button", class: "btn danger", onclick: () => call({ delete: cur.name }, close) }, "Delete") : null,
+        h("button", { type: "submit", class: "btn primary" }, "Save"), h("button", { type: "button", class: "btn", onclick: close }, "Cancel")));
+      return [form];
+    });
+    name.focus();
   }
 
   // load: a new one drops the one still running (typing a filter starts one at every pause; over a long range each can take a while)
@@ -273,6 +381,7 @@ VIEWS.flow = (() => {
     if (inflight) inflight.abort();
     const ctl = inflight = new AbortController();
     inflightKey = p.toString();
+    drawSaved();
     busyStart(auto);
     if (Date.now() - hoverAt > 60000) {   // settings.flow.chart_hover, read again a minute after it was last read
       hoverAt = Date.now();
@@ -287,7 +396,7 @@ VIEWS.flow = (() => {
     } catch (e) {
       if (e.message === "unauthenticated" || e.name === "AbortError") return;
       // the box is in the list card's header: when no report has been drawn yet, give it a header to sit in
-      if (!filterIn.isConnected) clear(tableBox).append(h("div", { class: "card" }, h("header", { class: "bar" }, h("h2", {}, "Top"), h("span", { class: "grow" }), h("span", { class: "qfiltbox" }, filterIn), h("span", { class: "grow" }))));
+      if (!filterIn.isConnected) clear(tableBox).append(h("div", { class: "card" }, h("header", { class: "bar qtopbar" }, h("span", { class: "qtb-left" }, h("h2", {}, "Top")), h("span", { class: "qfiltbox" }, filterIn, savedBtn, saveBtn), h("span", { class: "qtb-right" }))));
       setBad(e.message);
     } finally { if (inflight === ctl) { inflight = null; busyEnd(ctl.stopped); } }
   }
@@ -317,6 +426,14 @@ VIEWS.flow = (() => {
         oninput: () => applyFilter(false), onkeydown: (e) => { if (e.key === "Enter") applyFilter(true); } });
       if (state.prefill.flow != null) { kept.filter = state.prefill.flow; state.prefill.flow = null; }   // sent here from the Topology page: one exporter's traffic
       filterIn.value = kept.filter;
+      // a floppy disk and a bookmark, drawn in the text colour (as on LogDirector's Logs page)
+      const disk = sv("svg", { class: "qsave-ico", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" },
+        sv("path", { d: "M2.5 1.5h9l3 3v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z" }),
+        sv("path", { d: "M4.5 1.5v4h6v-4" }), sv("rect", { x: "4.5", y: "9", width: "7", height: "5.5", rx: ".5" }));
+      saveBtn = h("button", { type: "button", class: "qsave", "aria-label": "Save search", onclick: saveDialog }, disk);
+      const mark = sv("svg", { class: "qsave-ico qmark", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" }, sv("path", { d: "M4 2.5h8v11.5l-4-3-4 3z" }));
+      savedBtn = h("button", { type: "button", class: "qsave", "aria-label": "Saved searches", "aria-haspopup": "menu", "aria-expanded": "false",
+        onclick: () => { if (savedMenu) closeSavedMenu(true); else openSavedMenu(); } }, mark);
       tiles = h("div", { class: "qtiles" }); chartBox = h("div", {}); tableBox = h("div", {});
       // the chart is drawn at the width it has, so its text stays the size of the page's text; drawn again when that width changes
       if (window.ResizeObserver) { let tm = 0; new ResizeObserver(() => { clearTimeout(tm); tm = setTimeout(() => { if (lastR && Math.abs(chartBox.clientWidth - lastW) > 24) draw(lastR); }, 150); }).observe(chartBox); }
@@ -329,12 +446,13 @@ VIEWS.flow = (() => {
       const refreshBtn = h("button", { type: "button", class: "qsave qrefresh", title: "Report again for the newest", "aria-label": "Refresh", onclick: () => load() }, again);
       const bar = h("div", { class: "toolbar qbar" },
         rangeSel, bySel, metricSel, refreshBtn, busyEl);
-              main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
+      main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
       load();
+      loadSaved();
     },
     // No reload on a timer: the report changes only when you change the range, grouping, measure or filter, press ↻, or Enter in
     // the filter box.
     async poll() {},
-    leave() { if (inflight) inflight.abort(); inflight = null; busyEnd(); },
+    leave() { if (inflight) inflight.abort(); inflight = null; busyEnd(); closeSavedMenu(false); },
   };
 })();

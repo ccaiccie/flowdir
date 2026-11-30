@@ -406,6 +406,8 @@ func (w *WebServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/flow/report", w.authed(w.handleFlowReport))
 	mux.HandleFunc("GET /api/flow/exporters", w.authed(w.handleFlowExporters))
 	mux.HandleFunc("GET /api/flow/status", w.authed(w.handleFlowStatus))
+	mux.HandleFunc("GET /api/flow/saved", w.authed(w.handleFlowSavedList))
+	mux.HandleFunc("PUT /api/flow/saved", w.authed(w.handleFlowSaved))
 	mux.HandleFunc("GET /api/canvas", w.authed(func(rw http.ResponseWriter, r *http.Request, s *Session) {
 		t0 := time.Now()
 		groups := w.Status.CanvasGroups()
