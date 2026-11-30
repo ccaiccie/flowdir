@@ -18,9 +18,9 @@ VIEWS.flow = (() => {
   };
   const RANGES = [["15m", "15 Min"], ["1h", "1 Hour"], ["6h", "6 Hours"], ["1d", "1 Day"], ["7d", "7 Days"], ["30d", "30 Days"], ["90d", "90 Days"], ["all", "All"]];
   const BYS = [["conversation", "Conversations"], ["host", "Hosts"], ["src", "Sources"], ["dst", "Destinations"], ["service", "Services"], ["protocol", "Protocols"],
-    ["flow", "Flows"], ["exporter", "Exporters"], ["interface", "Interfaces"]];
+    ["flow", "Flows"], ["exporter", "Exporters"], ["interface", "Interfaces"], ["vni", "VXLAN VNIs"], ["vtep", "VXLAN tunnels"]];
   const METRICS = [["bytes", "Bytes"], ["packets", "Packets"], ["flows", "Flows"]];
-  const NEXT = { host: "conversation", src: "dst", dst: "src", conversation: "service", service: "host", protocol: "service", exporter: "host", interface: "host" };
+  const NEXT = { host: "conversation", src: "dst", dst: "src", conversation: "service", service: "host", protocol: "service", exporter: "host", interface: "host", vni: "conversation", vtep: "vni" };
   const TOP = 8;   // the groups the chart draws; the rest of the traffic is "Other"
   // what the page keeps when it is left and come back to
   const kept = { range: "15m", by: "conversation", metric: "bytes", filter: "" };
@@ -112,6 +112,10 @@ VIEWS.flow = (() => {
       case "protocol": return h("button", { type: "button", class: "qlink", title: "Only this protocol", onclick: () => drill({ proto: g.proto }) }, n.proto || g.proto);
       case "exporter": return h("button", { type: "button", class: "qlink", title: "Only this exporter", onclick: () => drill({ exporter: g.exporter }) }, n.exporter || g.exporter, n.exporter ? h("span", { class: "muted small mono" }, " " + g.exporter) : null);
       case "interface": return h("button", { type: "button", class: "qlink", title: "Only this interface", onclick: () => drill({ exporter: g.exporter, interface: g.ifindex }) }, (n.exporter || g.exporter) + " ", h("span", { class: "muted small" }, (n.interface || "if " + g.ifindex) + " " + g.direction));
+      case "vni": return g.vni === "none"
+        ? h("button", { type: "button", class: "qlink muted", title: "Only traffic that is not VXLAN", onclick: () => drill({ vni: "none" }) }, "not VXLAN")
+        : h("button", { type: "button", class: "qlink", title: "Only this VNI", onclick: () => drill({ vni: g.vni }) }, "VNI " + g.vni);
+      case "vtep": return h("span", { class: "qconv" }, addr(row, "vtep_a", "vtep"), h("span", { class: "muted" }, " ⇄ "), addr(row, "vtep_b", "vtep"));
       default: return h("button", { type: "button", class: "qlink", title: "Only this AS", onclick: () => drill({ as: g.as }) }, "AS " + g.as);
     }
   }
@@ -125,6 +129,8 @@ VIEWS.flow = (() => {
       case "exporter": return n.exporter || g.exporter;
       case "interface": return (n.exporter || g.exporter) + " " + (n.interface || "if " + g.ifindex) + " " + g.direction;
       case "src_as": case "dst_as": return "AS " + g.as;
+      case "vni": return g.vni === "none" ? "not VXLAN" : "VNI " + g.vni;
+      case "vtep": return g.vtep_a + " ⇄ " + g.vtep_b;
       default: return g[kept.by] || "";
     }
   };

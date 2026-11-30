@@ -23,6 +23,10 @@ type flowKey struct {
 	Proto        uint8
 	InIf, OutIf  uint32
 	SrcAS, DstAS uint32
+	// VXLAN (flow_vxlan.go): the VNI plus one (0: not VXLAN) and the tunnel's two endpoints.  Added in v66: a key read from an older
+	// file has them zero, and an older build reading a newer file leaves them out (gob skips fields it does not know).
+	VNI          uint32
+	VtepA, VtepB netip.Addr
 }
 
 // flowVal is what a key accumulates.
@@ -383,7 +387,8 @@ func (s *FlowStore) Add(f FlowRec) {
 	}
 	ts := t.Unix() / 60 * 60
 	sp, dp := normPorts(&f)
-	k := flowKey{Exp: f.Exporter, Src: f.Src, Dst: f.Dst, SPort: sp, DPort: dp, Proto: f.Proto, InIf: f.InIf, OutIf: f.OutIf, SrcAS: f.SrcAS, DstAS: f.DstAS}
+	k := flowKey{Exp: f.Exporter, Src: f.Src, Dst: f.Dst, SPort: sp, DPort: dp, Proto: f.Proto, InIf: f.InIf, OutIf: f.OutIf, SrcAS: f.SrcAS, DstAS: f.DstAS,
+		VNI: f.VNI, VtepA: f.VtepSrc, VtepB: f.VtepDst}
 	v := flowVal{f.Bytes, f.Packets, 1}
 	s.mu.Lock()
 	b := s.min[ts]

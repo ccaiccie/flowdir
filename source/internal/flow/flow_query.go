@@ -26,6 +26,12 @@ type FlowFilter struct {
 	Protos    []uint8  `json:"protos,omitempty"`
 	Ifs       []uint32 `json:"ifs,omitempty"` // an interface index, in or out
 	AS        []uint32 `json:"as,omitempty"`  // either side
+	// VXLAN: VNIs are in the key's form (the VNI plus one; 0 is "not VXLAN"), AnyVNI is any VXLAN flow, Vteps a tunnel endpoint on
+	// either side.  These travel to the other nodes only inside Expr (ParseFlowQuery puts them there): a node older than v66 does not
+	// know them and refuses the term as empty, rather than counting everything.
+	VNIs   []uint32       `json:"vnis,omitempty"`
+	AnyVNI bool           `json:"any_vni,omitempty"`
+	Vteps  []netip.Prefix `json:"vteps,omitempty"`
 	// Nodes: only what these cluster nodes received (names or cluster addresses, * wildcards).  Each node puts in whether it is
 	// one of them before it reads (flow_node.go), so match never sees it.
 	Nodes []string `json:"nodes,omitempty"`
@@ -98,7 +104,7 @@ func (e *FlowExpr) check(depth int, nodes *int) error {
 }
 
 func (f *FlowFilter) empty() bool {
-	return f == nil || len(f.Exporters)+len(f.Hosts)+len(f.Src)+len(f.Dst)+len(f.HostGlobs)+len(f.SrcGlobs)+len(f.DstGlobs)+len(f.Ports)+len(f.Protos)+len(f.Ifs)+len(f.AS)+len(f.Nodes) == 0 && f.Expr == nil
+	return f == nil || len(f.Exporters)+len(f.Hosts)+len(f.Src)+len(f.Dst)+len(f.HostGlobs)+len(f.SrcGlobs)+len(f.DstGlobs)+len(f.Ports)+len(f.Protos)+len(f.Ifs)+len(f.AS)+len(f.Nodes)+len(f.VNIs)+len(f.Vteps) == 0 && !f.AnyVNI && f.Expr == nil
 }
 
 func inPrefixes(ps []netip.Prefix, a netip.Addr) bool {
@@ -131,7 +137,7 @@ func (f *FlowFilter) match(k flowKey) bool {
 			return false
 		}
 	}
-	if len(f.Hosts)+len(f.Src)+len(f.Dst)+len(f.Ports)+len(f.Protos)+len(f.AS)+len(f.Ifs) > 0 && !k.Src.IsValid() && !k.Dst.IsValid() {
+	if len(f.Hosts)+len(f.Src)+len(f.Dst)+len(f.Ports)+len(f.Protos)+len(f.AS)+len(f.Ifs)+len(f.VNIs)+len(f.Vteps) > 0 && !k.Src.IsValid() && !k.Dst.IsValid() {
 		return false // the "other" entry has nothing to compare
 	}
 	if len(f.Hosts) > 0 && !inPrefixes(f.Hosts, k.Src) && !inPrefixes(f.Hosts, k.Dst) {
@@ -190,6 +196,24 @@ func (f *FlowFilter) match(k flowKey) bool {
 		if !ok {
 			return false
 		}
+	}
+	if f.AnyVNI && k.VNI == 0 {
+		return false
+	}
+	if len(f.VNIs) > 0 {
+		ok := false
+		for _, v := range f.VNIs {
+			if v == k.VNI {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if len(f.Vteps) > 0 && !inPrefixes(f.Vteps, k.VtepA) && !inPrefixes(f.Vteps, k.VtepB) {
+		return false
 	}
 	return true
 }
@@ -279,9 +303,10 @@ type groupKey struct {
 	If        uint32
 	Dir       uint8
 	AS        uint32
+	VNI       uint32 // the key's form: VNI plus one, 0 = not VXLAN
 }
 
-var FlowGroupings = []string{"src", "dst", "host", "conversation", "flow", "service", "protocol", "exporter", "interface", "src_as", "dst_as"}
+var FlowGroupings = []string{"src", "dst", "host", "conversation", "flow", "service", "protocol", "exporter", "interface", "src_as", "dst_as", "vni", "vtep"}
 
 func validFlowBy(by string) bool {
 	for _, g := range FlowGroupings {
@@ -342,6 +367,16 @@ func emit(by string, k flowKey, f func(groupKey)) {
 		f(groupKey{AS: k.SrcAS})
 	case "dst_as":
 		f(groupKey{AS: k.DstAS})
+	case "vni": // every flow: the ones that are not VXLAN make the group "none"
+		f(groupKey{VNI: k.VNI})
+	case "vtep": // VXLAN flows only, by tunnel (the pair of endpoints, either way round)
+		if k.VNI != 0 && (k.VtepA.IsValid() || k.VtepB.IsValid()) {
+			a, b := k.VtepA, k.VtepB
+			if b.Less(a) {
+				a, b = b, a
+			}
+			f(groupKey{A: a, B: b})
+		}
 	}
 }
 
@@ -379,6 +414,13 @@ func (g groupKey) dims(by string) map[string]string {
 		return map[string]string{"exporter": addrStr(g.Exp), "ifindex": strconv.FormatUint(uint64(g.If), 10), "direction": d}
 	case "src_as", "dst_as":
 		return map[string]string{"as": strconv.FormatUint(uint64(g.AS), 10)}
+	case "vni":
+		if g.VNI == 0 {
+			return map[string]string{"vni": "none"}
+		}
+		return map[string]string{"vni": strconv.FormatUint(uint64(g.VNI-1), 10)}
+	case "vtep":
+		return map[string]string{"vtep_a": addrStr(g.A), "vtep_b": addrStr(g.B)}
 	}
 	return nil
 }
@@ -590,7 +632,11 @@ func tupleHash(k flowKey) uint64 {
 	return h
 }
 
-func dedupes(q FlowQuery) bool { return !q.NoDedupe && q.By != "exporter" && q.By != "interface" }
+// dedupes: not by exporter or interface (each exporter's view is the point), nor by VNI or tunnel: a flow a spine reports inside its
+// tunnel and a leaf reports bare is one flow, and the leaf's copy winning would put it under "none".
+func dedupes(q FlowQuery) bool {
+	return !q.NoDedupe && q.By != "exporter" && q.By != "interface" && q.By != "vni" && q.By != "vtep"
+}
 
 type dk struct {
 	h uint64

@@ -80,6 +80,13 @@ func rowLabel(by string, r flow.FlowRow) []string {
 		return []string{nm("exporter")}
 	case "host", "src", "dst":
 		return []string{nm(by)}
+	case "vni":
+		if r.Key["vni"] == "none" {
+			return []string{"not VXLAN"}
+		}
+		return []string{r.Key["vni"]}
+	case "vtep":
+		return []string{nm("vtep_a"), nm("vtep_b")}
 	}
 	return []string{r.Key["as"]}
 }
@@ -104,6 +111,10 @@ func headerFor(by string) []string {
 		return []string{"SOURCE"}
 	case "dst":
 		return []string{"DESTINATION"}
+	case "vni":
+		return []string{"VNI"}
+	case "vtep":
+		return []string{"VTEP A", "VTEP B"}
 	}
 	return []string{"AS"}
 }

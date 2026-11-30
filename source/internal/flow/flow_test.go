@@ -348,7 +348,13 @@ func TestDecodeSFlow(t *testing.T) {
 
 // Nothing a network sends may crash the collector: every prefix of every valid packet, and random bytes, are safe.
 func TestDecodersNeverPanic(t *testing.T) {
-	seeds := [][]byte{v5Packet(0), v9Header(v9TemplateSet(), v9DataSet()), sflowDatagram(100, 10), ipfixMessage(v9TemplateSet(), v9DataSet())}
+	seeds := [][]byte{v5Packet(0), v9Header(v9TemplateSet(), v9DataSet()), sflowDatagram(100, 10), ipfixMessage(v9TemplateSet(), v9DataSet()),
+		// VXLAN (flow_vxlan_test.go): sFlow headers with a tunnel in them, and IPFIX records with a frame section, an IP section and a segment id
+		sflowWith(vxlanFrame(tVtepA, tVtepB, 4789, 0x08, 5001, innerFrame(true)), 1550, 10),
+		sflowWith(vxlanFrame(netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("2001:db8::2"), 8472, 0x08, 1, vxlanFrame(tHostA, tHostB, 4789, 0x08, 2, innerFrame(false))), 1600, 1),
+		ipfixVXLAN(315, 0xFFFF, vxlanFrame(tVtepA, tVtepB, 4789, 0x08, 5001, innerFrame(false)), 1500, 10),
+		ipfixVXLAN(313, 0xFFFF, vxlanIP(tVtepA, tVtepB, 4789, 0x08, 5001, innerFrame(true)), 1500, 10),
+		ipfixVXLAN(351, 8, binary.BigEndian.AppendUint64(nil, 0x01<<56|5001), 1500, 10)}
 	c := NewFlowTemplates()
 	c.DecodeFlow(tExp, seeds[1], tNow)
 	for _, s := range seeds {

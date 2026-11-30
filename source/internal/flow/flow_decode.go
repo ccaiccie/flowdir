@@ -33,6 +33,10 @@ type FlowRec struct {
 	Bytes    uint64
 	Packets  uint64
 	Time     time.Time // when the flow ended, as far as the exporter says; the receive time if it says nothing usable
+	// VXLAN (flow_vxlan.go): VNI is the VXLAN network identifier plus one (0: not VXLAN), and VtepSrc and VtepDst are the tunnel's outer
+	// addresses.  When the packet inside was decoded, Src, Dst, the ports, Proto and Bytes are the inner flow's.
+	VNI              uint32
+	VtepSrc, VtepDst netip.Addr
 }
 
 const (
@@ -464,6 +468,10 @@ func (c *flowTemplates) readData(out []FlowRec, exp netip.Addr, dom uint32, t *F
 		f.Exporter = exp
 		var endMs, endUp uint64
 		var haveMs, haveUp bool
+		var sec []byte // a packet section (VXLAN: flow_vxlan.go)
+		var secFrame bool
+		var seg uint64
+		var haveSeg bool
 		rec := body
 		ok := true
 		for _, fld := range t.Fields {
@@ -508,6 +516,16 @@ func (c *flowTemplates) readData(out []FlowRec, exp netip.Addr, dom uint32, t *F
 				endMs, haveMs = beUint(v), true
 			case 151: // flowEndSeconds
 				endMs, haveMs = beUint(v)*1000, true
+			case 315: // dataLinkFrameSection: the start of one packet's frame, from the Ethernet header
+				sec, secFrame = v, true
+			case 313: // ipHeaderPacketSection: the same from the IP header (a frame section is preferred when both are there)
+				if !secFrame {
+					sec = v
+				}
+			case 351: // layer2SegmentId
+				if len(v) <= 8 {
+					seg, haveSeg = beUint(v), true
+				}
 			}
 		}
 		if !ok {
@@ -523,6 +541,14 @@ func (c *flowTemplates) readData(out []FlowRec, exp netip.Addr, dom uint32, t *F
 		}
 		if f.Packets == 0 && f.Bytes > 0 {
 			f.Packets = 1
+		}
+		if sec != nil {
+			vxlanSection(&f, sec, secFrame)
+		}
+		if haveSeg && f.VNI == 0 {
+			if vni, ok := vxlanSegment(seg); ok {
+				f.VNI = vni + 1
+			}
 		}
 		f.Bytes *= rate
 		f.Packets *= rate
@@ -676,12 +702,16 @@ func sfFlowSample(out []FlowRec, exp netip.Addr, expanded bool, b []byte, now ti
 		if rr.err || proto != 1 {
 			continue
 		}
-		f, ok := parseEthernet(hdr)
+		p, ok := parseFrame(hdr, 0)
 		if !ok {
 			continue
 		}
+		f := p.f
 		f.Exporter = exp
 		f.InIf, f.OutIf = in&0x3fffffff, outIf&0x3fffffff
+		if p.inner > 0 && int(frame) > p.inner { // VXLAN: the tenant's frame is what is left after the encapsulation
+			frame -= uint32(p.inner)
+		}
 		f.Bytes = uint64(frame) * rate
 		f.Packets = rate
 		f.Time = now
@@ -690,52 +720,8 @@ func sfFlowSample(out []FlowRec, exp netip.Addr, expanded bool, b []byte, now ti
 	return out
 }
 
-// parseEthernet reads the addresses, protocol and ports out of a sampled frame header.
+// parseEthernet reads the addresses, protocol and ports out of a sampled frame header (the flow inside, for VXLAN: flow_vxlan.go).
 func parseEthernet(h []byte) (FlowRec, bool) {
-	var f FlowRec
-	if len(h) < 14 {
-		return f, false
-	}
-	et := binary.BigEndian.Uint16(h[12:])
-	h = h[14:]
-	for et == 0x8100 || et == 0x88a8 { // VLAN tags
-		if len(h) < 4 {
-			return f, false
-		}
-		et = binary.BigEndian.Uint16(h[2:])
-		h = h[4:]
-	}
-	var l4 []byte
-	switch et {
-	case 0x0800:
-		if len(h) < 20 {
-			return f, false
-		}
-		ihl := int(h[0]&0x0f) * 4
-		if h[0]>>4 != 4 || ihl < 20 || len(h) < ihl {
-			return f, false
-		}
-		f.Tos, f.Proto = h[1], h[9]
-		f.Src, f.Dst = addrOf(h[12:16]), addrOf(h[16:20])
-		if binary.BigEndian.Uint16(h[6:])&0x1fff == 0 { // not a later fragment
-			l4 = h[ihl:]
-		}
-	case 0x86dd:
-		if len(h) < 40 {
-			return f, false
-		}
-		f.Tos = uint8(binary.BigEndian.Uint16(h) >> 4)
-		f.Proto = h[6]
-		f.Src, f.Dst = addrOf(h[8:24]), addrOf(h[24:40])
-		l4 = h[40:]
-	default:
-		return f, false
-	}
-	if (f.Proto == 6 || f.Proto == 17) && len(l4) >= 4 {
-		f.SrcPort, f.DstPort = binary.BigEndian.Uint16(l4), binary.BigEndian.Uint16(l4[2:])
-		if f.Proto == 6 && len(l4) >= 14 {
-			f.TCPFlags = l4[13]
-		}
-	}
-	return f, true
+	p, ok := parseFrame(h, 0)
+	return p.f, ok
 }

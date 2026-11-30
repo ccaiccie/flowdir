@@ -118,7 +118,7 @@ the web GUI):
                    --dnsreg-now   (register now, list the records)    --dnsreg-remove   (take this node's records out of DNS)
   Flows            --flow   (the flow collector on every node: what it listens on, counters, the exporters)
                    --flow-top BY [--flow-args "range=1h&metric=bytes&limit=20&exporter=sw1&host=10.0.0.5&port=https&proto=tcp&filter=host=10.0.0.5 AND !port=53"]
-                                 (BY: conversation, flow, src, dst, host, service, protocol, exporter, interface, src_as, dst_as)
+                                 (BY: conversation, flow, src, dst, host, service, protocol, exporter, interface, src_as, dst_as, vni, vtep)
   LLDP             --lldp   (neighbor discovery: the setting, lldpd on this node, and the switch port of each interface)
                    --lldp-enable | --lldp-disable   (every node of the cluster runs lldpd, or none does; off by default)
   Cluster          --cluster-status  --cluster-token  --cluster-join CODE

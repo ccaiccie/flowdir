@@ -1,5 +1,67 @@
 # Changelog
 
+## [v66] - 2026-11-30 — VXLAN: the traffic inside the tunnels, by VNI and by tunnel
+
+### Added
+- **VXLAN decoding (`internal/flow/flow_vxlan.go`).** A sampled packet to UDP 4789 or 8472 whose VXLAN header has the I flag is decoded down to the inner Ethernet frame. The flow is stored as the inner one, with its VNI and its outer source and destination (the VTEPs).
+  - **sFlow v5:** from the raw packet header record. The frame length loses the outer 50 bytes (70 over IPv6), so bytes are the tenant's.
+  - **IPFIX / NetFlow v9:** from `dataLinkFrameSection` (IE 315) or `ipHeaderPacketSection` (IE 313) when the exporter sends them. Octets lose the outer headers, packets times the overhead. Where the exporter sends only `layer2SegmentId` (IE 351, VXLAN type), the VNI is recorded on the outer flow.
+  - A tunnel packet whose inner frame is cut off by the sample size keeps the outer flow, tagged with its VNI and VTEPs.
+  - Inner VLAN tags are followed. Tunnels inside tunnels are not decoded.
+- **Group by `vni`** (VXLAN VNIs; traffic not in VXLAN is one row, "not VXLAN") and **`vtep`** (VXLAN tunnels: a pair of VTEPs, both directions together).
+- **Filters `vni=`** (numbers, `none` for traffic not in VXLAN, `any` for all of it) and **`vtep=`** (addresses or prefixes, either end of the tunnel). They work with every grouping, so `vni=5001&by=conversation` is the hosts talking inside VNI 5001.
+- In the GUI, Flows has the two groupings; a VNI drills to its conversations, a tunnel to its VNIs. `--flow-top` has a VNI column and VTEP A / VTEP B columns. MCP `flow_top` lists both groupings and filters. README, help and CLAUDE.md describe them.
+
+### Changed
+- A flow store record carries the VNI and the VTEPs. Files written before v66 read as traffic not in VXLAN, and v65 reads v66 files (it ignores the new fields).
+- `by=vni` and `by=vtep` are not deduplicated across exporters: the same packet seen at two switches may sit in different tunnels. The other groupings still deduplicate on the inner flow.
+
+### Rolling update
+- A v65 node asked for `by=vni`, `by=vtep`, `vni=` or `vtep=` refuses ("by: one of …" / "filter: an empty term") and is listed as not answering. It never counts all its traffic as matching. Queries without them merge as before.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- New tests (`flow_vxlan_test.go`, `flow_cli_vxlan_test.go`): sFlow inner flow, VNI, VTEPs and byte counts, tagged inner frames, IPv6 underlay; what is not decoded (no I flag, other port, truncated inner frame, tunnel in tunnel); IPFIX with IE 315, 313 and 351; queries by VNI and tunnel with every filter form; a v65-style peer refusing the new filter; no dedup by VNI; the store keeping the fields and reading pre-v66 files both ways; CLI columns for every grouping. The decoder fuzz test has five VXLAN seeds.
+- The VXLAN tests fail when the decoder is broken (checked by breaking it, then restoring it).
+- **A live two-node cluster fed real sFlow and IPFIX datagrams over UDP:** inner flows 10.10.0.1 → 10.10.0.2 https (2.9 MiB, VNI 5001) and 10.20.0.1 → 10.20.0.2 ssh (268.6 KiB, VNI 6000) by sFlow on node 1; 10.30.0.1 → 10.30.0.2 mysql (14.2 KiB = 15000 − 10 × 50, VNI 7000) by IPFIX on node 2, merged into node 1's answer. `vni=`, `vtep=` and `vni=none` gave the expected rows; `--flow-top by=vni` and `by=vtep` printed the right columns. Node 2's VXLAN data survived a restart.
+- With node 2 on an older release, the VXLAN queries listed it as not answering and plain queries merged both nodes.
+
+### Not verified
+- Real switches' sFlow and IPFIX: the datagrams were built to RFC 7348, sFlow v5 and RFC 7011/5476 by a test script. Whether a given switch exports IE 315/313/351 is up to the switch.
+- An IPv6 underlay in a live run (unit tests only).
+- The GUI in a browser: the Flows page changes passed `node --check` and the GUI tests, but were not clicked through.
+
+## [v65] - 2026-11-30 — MCP: `get_host_stats`, every node's CPU, memory and disks
+
+### Added
+- **A new read-only MCP tool, `get_host_stats` (`internal/mcp/mcphost.go`).** It gives the machine under every cluster node, as Monitor ▸ Host shows it.
+  - For each node: CPU in use across all cores (`cpu_pct`), cores, load average, memory and swap, the busiest disk's I/O time, every filesystem and every interface. These are flowdir's own 10-second samples of `/proc`.
+  - For each node, the average and peak of CPU and memory over `range` (15m, 1h, 6h, 1d, 7d or 30d; default 1h).
+  - The answering node reads its own figures and asks each other reachable node for its own through `/api/proxy`, as the GUI's node picker does. Each node has 8 s to answer. A node that is down is `reachable: false`; one that does not answer has `error`.
+  - `now` at the top is the answering node's reading. It has the same shape as `get_host_stats` on the other directors, so MCP Network Director's driver reads it unchanged (its `device_resources`, from netdir v252).
+  - Before, an MCP caller could not see CPU at all: `flow_status` gives the collector's own memory and disk against its caps, not the host's.
+- The tool takes no `node`, like every other tool: a `node` argument is still refused.
+- README, CLAUDE.md and the MCP help topic list it.
+
+### Changed
+- `get_host_stats` was dropped from the MCP endpoint in v1, with the rest of flowdir's own state. It is back as a read of the hosts only. Configuration, alerts, schedules, updates, LLDP and logs are still not available over MCP.
+
+### Verified
+- gofmt, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test ./...`, builds for linux amd64, arm64, arm, 386 and riscv64, and `node --check` of every script.
+- New tests:
+  - `TestMCPHostStats`: on a node with no cluster, the error before the first sample; then one entry with `now` holding `cpu_pct` (0 to 100), `cores`, `load`, `mem_*`, `swap_total`, `fs` and `ifaces` as lists; the averages and peaks; the default range; a bad range refused.
+  - `TestHostSeriesAvgPeak`: points with no data (-1) are skipped, an idle 0 counts, rounding to 2 places.
+  - `requireGateTools` now requires `get_host_stats`, and refuses it with a `node` argument.
+- **A real node, then a real two-node cluster joined with a join code, with an MCP key, over `/mcp` with curl:**
+  - One node: real `/proc` figures (2 cores, `cpu_pct` 0.3, memory 5.8 %, three filesystems, four interfaces).
+  - Two nodes: each node answered for both, with itself as `this_node`.
+  - With node 2 stopped, node 1 answered with node 2 as `reachable: false` and no reading.
+- MCP Network Director v252's `flowdir` driver, through its `devprobe -op resources`, read this node's answer, by default and with the option `node`.
+
+### Not verified
+- Nodes on separate machines. Both test nodes ran on one host, so their figures were the same. Which node answered was shown by `this_node` and by stopping one.
+- A node that is reachable but does not answer within 8 s (the `error: no answer in time` path). This is covered by code reading only.
+
 ## [v64] - 2026-11-29 — Flows: the node count and ⓘ beside Top, as on Logs
 
 ### Added

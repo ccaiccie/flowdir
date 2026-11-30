@@ -267,7 +267,7 @@ func parseUint32s(list string) ([]uint32, error) {
 }
 
 // parseFlowQuery turns the parameters of a request into a query.
-var flowFilterKeys = []string{"exporter", "host", "src", "dst", "port", "proto", "interface", "as", "node"}
+var flowFilterKeys = []string{"exporter", "host", "src", "dst", "port", "proto", "interface", "as", "node", "vni", "vtep"}
 
 // exporterTerm reads exporter=: an exporter's name, an address or a network, several separated by commas.
 func (s *FlowService) exporterTerm(val string) ([]netip.Prefix, error) {
@@ -330,6 +330,10 @@ func (s *FlowService) filterTerm(f *FlowFilter, key, val string) error {
 		f.AS, err = parseUint32s(val)
 	case "node":
 		f.Nodes, err = parseFlowNodes(val)
+	case "vni":
+		f.VNIs, f.AnyVNI, err = parseFlowVNIs(val)
+	case "vtep":
+		f.Vteps, err = s.prefixes(val)
 	default:
 		return fmt.Errorf("%s: not a filter (%s)", key, strings.Join(flowFilterKeys, ", "))
 	}
@@ -555,17 +559,62 @@ func (s *FlowService) ParseFlowQuery(v url.Values, series bool) (FlowQuery, erro
 		}
 		f.Expr = e
 	}
+	liftVXLAN(f)
 	return q, q.Validate()
 }
 
+// parseFlowVNIs reads vni=: VNI numbers (0 to 16777215), "none" for flows that are not VXLAN, "any" or * for every VXLAN flow;
+// commas make alternatives.  The numbers come back in the key's form (VNI plus one).
+func parseFlowVNIs(list string) ([]uint32, bool, error) {
+	var out []uint32
+	anyVNI := false
+	for _, e := range core.SplitList(list) {
+		switch strings.ToLower(e) {
+		case "any", "*":
+			anyVNI = true
+			continue
+		case "none":
+			out = append(out, 0)
+			continue
+		}
+		n, err := strconv.ParseUint(e, 10, 32)
+		if err != nil || n > 0xffffff {
+			return nil, false, fmt.Errorf("vni %q: a VNI (0 to 16777215), none or any", e)
+		}
+		out = append(out, uint32(n)+1)
+	}
+	if anyVNI && len(out) > 0 {
+		return nil, false, fmt.Errorf("vni: any cannot be mixed with numbers or none")
+	}
+	return out, anyVNI, nil
+}
+
+// liftVXLAN moves the VXLAN lists from the top of a filter into its expression, ANDed with what is there: a node older than v66
+// ignores lists it does not know (it would count everything), but refuses a term that is empty to it.
+func liftVXLAN(f *FlowFilter) {
+	if len(f.VNIs) == 0 && !f.AnyVNI && len(f.Vteps) == 0 {
+		return
+	}
+	t := &FlowExpr{Op: "term", Term: &FlowFilter{VNIs: f.VNIs, AnyVNI: f.AnyVNI, Vteps: f.Vteps}}
+	f.VNIs, f.AnyVNI, f.Vteps = nil, false, nil
+	if f.Expr == nil {
+		f.Expr = t
+		return
+	}
+	f.Expr = &FlowExpr{Op: "and", Kids: []*FlowExpr{f.Expr, t}}
+}
+
 // ── answers for people ───────────────────────────────────────────────────────────────────────────────────────────
+
+// flowAddrDims are the fields of a row that hold an address a DNS name is looked up for.
+var flowAddrDims = []string{"src", "dst", "host", "a", "b", "vtep_a", "vtep_b"}
 
 // dress puts names, shares and rates to the rows of a merged answer.
 func (s *FlowService) dress(a *FlowAnswer, q FlowQuery) {
 	secs := float64(q.To - q.From)
 	var addrs []netip.Addr
 	for _, r := range a.Rows {
-		for _, k := range []string{"src", "dst", "host", "a", "b"} {
+		for _, k := range flowAddrDims {
 			if x, err := netip.ParseAddr(r.Key[k]); err == nil {
 				addrs = append(addrs, x)
 			}
@@ -576,7 +625,7 @@ func (s *FlowService) dress(a *FlowAnswer, q FlowQuery) {
 	for i := range a.Rows {
 		r := &a.Rows[i]
 		names := map[string]string{}
-		for _, k := range []string{"src", "dst", "host", "a", "b"} {
+		for _, k := range flowAddrDims {
 			if x, err := netip.ParseAddr(r.Key[k]); err == nil {
 				if n := dns[x]; n != "" {
 					names[k] = n
@@ -668,7 +717,9 @@ var FlowReportProps = []core.McpProp{
 	{Name: "interface", Typ: "string", Desc: "Only flows in or out of this interface index (ifIndex), usually together with exporter."},
 	{Name: "as", Typ: "string", Desc: "Only flows from or to this AS number."},
 	{Name: "node", Typ: "string", Desc: "Only flows this cluster node received: its name or cluster address, * wildcards (flow2, flow*), comma separated."},
-	{Name: "filter", Typ: "string", Desc: "Wildcards work in host, src and dst: 10.1.1.* (a /24), 10.1.*.* (a /16), *.example.com (DNS names). A filter with AND, OR, NOT (or !) and brackets, added to the filters above: terms are name=value (exporter, host, src, dst, port, proto, interface, as, node; commas make alternatives; a bare number is a port, any other bare word a host). Example: (src=10.1.0.0/16 OR dst=10.1.0.0/16) AND port=443 AND !host=10.1.1.1."},
+	{Name: "vni", Typ: "string", Desc: "Only VXLAN flows of these VNIs (comma separated), none for flows that are not VXLAN, any for every VXLAN flow."},
+	{Name: "vtep", Typ: "string", Desc: "Only VXLAN flows through a tunnel with this endpoint (VTEP): addresses or networks."},
+	{Name: "filter", Typ: "string", Desc: "Wildcards work in host, src and dst: 10.1.1.* (a /24), 10.1.*.* (a /16), *.example.com (DNS names). A filter with AND, OR, NOT (or !) and brackets, added to the filters above: terms are name=value (exporter, host, src, dst, port, proto, interface, as, node, vni, vtep; commas make alternatives; a bare number is a port, any other bare word a host). Example: (src=10.1.0.0/16 OR dst=10.1.0.0/16) AND port=443 AND !host=10.1.1.1."},
 	{Name: "dedupe", Typ: "string", Desc: "on or off.  A flow that several exporters report (a path of switches, a switch and a firewall) is counted once, as the exporter that saw most of it reports it; off adds every exporter's report.  Default: the setting flow.dedupe (on).  Not applied when grouping by exporter or interface.", Enum: []string{"on", "off"}},
 }
 

@@ -1,10 +1,10 @@
 # Instructions for Claude working on this project
 
-FlowDirector (`flowdir`) is a Go daemon: a clustered, highly available NetFlow/IPFIX/sFlow collector (`flow_*.go`) with a
+FlowDirector (`flowdir`) is a Go daemon: a clustered, highly available NetFlow/IPFIX/sFlow collector (`flow_*.go`; VXLAN is opened in `internal/flow/flow_vxlan.go`) with a
 built-in MCP server. Underneath is the Distributed Gateway Load Balancing Protocol (a VIP shared by an AGC and AFNs through
 per-node virtual MACs, plus anycast addresses over BGP/OSPF). The MCP endpoint (`/mcp`, its own HTTPS listener on every gateway
 address, port 443; the GUI is not served there) is read-only: `flow_top`, `flow_timeseries`, `flow_exporters`, `flow_status`,
-`list_nodes`, `get_topology`. Flow packets are accepted only from the exporters in `settings.flow.exporters` (a name and an
+`list_nodes`, `get_topology`, `get_host_stats` (`internal/mcp/mcphost.go`: every node's Monitor ▸ Host reading, gathered through `/api/proxy`). Flow packets are accepted only from the exporters in `settings.flow.exporters` (a name and an
 address, a network or a host name). This file is a
 standing instruction from the project owner so it doesn't need repeating each
 conversation. If you (Claude) are asked to change this project, follow the
