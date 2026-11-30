@@ -1,5 +1,10 @@
 # Changelog
 
+## [v69] - 2026-11-30 — Re-release of v68
+
+### Changed
+- No code changes from v68. Only the version number is new, so a cluster on v68 can try the new update fetch: the nodes fetch v69 from each other in pieces, in the background (Update ▸ Nodes shows "fetching v69 N%").
+
 ## [v68] - 2026-11-30 — Updates fetched in pieces, saved searches on the Flow page; the Top header and the Traceroute popup hold still
 
 ### Added
