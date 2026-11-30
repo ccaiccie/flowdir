@@ -316,7 +316,7 @@ func (s *FlowService) fanEach(ctx context.Context, msg func(node string) flowQue
 			defer cancel()
 			var r flowQueryReply
 			t0 := time.Now()
-			err := s.cl.Call(cctx, p, "POST", "/cluster/flow/query", m, &r, to)
+			err := s.cl.CallRetry(cctx, p, "POST", "/cluster/flow/query", m, &r, to) // asked once more when the link drops it early
 			r.node = p.Addr
 			mu.Lock()
 			defer mu.Unlock()

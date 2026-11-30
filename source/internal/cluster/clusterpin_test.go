@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -85,5 +86,87 @@ func TestPinnedClientChecksFingerprint(t *testing.T) {
 	// A bad address never dials.
 	if _, err := dialPinned(context.Background(), "evil@127.0.0.1:1", fp); err == nil {
 		t.Fatal("invalid address dialled")
+	}
+}
+
+// A second call to the same peer goes over the connection the first one opened; another fingerprint, or another own
+// identity, never shares it.
+func TestPinnedClientKeepsConnection(t *testing.T) {
+	good, fp := testIdentity(t, peerServerName)
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{good}, ClientAuth: tls.RequestClientCert}
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	t.Cleanup(ClosePeerConns)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	addr := "127.0.0.1:" + port
+	get := func(me *tls.Certificate) {
+		t.Helper()
+		resp, err := PinnedClientAs(addr, fp, 5*time.Second, me).Get(PeerURL("/x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	me, _ := testIdentity(t, peerServerName)
+	for range 5 {
+		get(&me)
+	}
+	// one connection to learn the certificate, one for the calls
+	if n := conns.Load(); n != 2 {
+		t.Fatalf("5 calls opened %d connections, want 2 (1 to learn the certificate)", n)
+	}
+	other, _ := testIdentity(t, peerServerName)
+	get(&other)
+	if n := conns.Load(); n != 3 {
+		t.Fatalf("another own identity reused a connection: %d connections", n)
+	}
+	_, otherFp := testIdentity(t, peerServerName)
+	if _, err := PinnedClientAs(addr, otherFp, 5*time.Second, &me).Get(PeerURL("/x")); err == nil {
+		t.Fatal("another fingerprint was served over the kept connection")
+	}
+}
+
+// A peer that closes an idle connection sooner than this node keeps it (a node before v72 closed after 30 s, this one keeps 90 s):
+// the next call still gets through, on a new connection.
+func TestPinnedClientAfterThePeerClosed(t *testing.T) {
+	good, fp := testIdentity(t, peerServerName)
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{good}, ClientAuth: tls.RequestClientCert}
+	srv.Config.IdleTimeout = 100 * time.Millisecond
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	t.Cleanup(ClosePeerConns)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	addr := "127.0.0.1:" + port
+	me, _ := testIdentity(t, peerServerName)
+	for i := range 4 {
+		resp, err := PinnedClientAs(addr, fp, 5*time.Second, &me).Get(PeerURL("/x"))
+		if err != nil {
+			t.Fatalf("call %d after the peer closed the kept connection: %v", i, err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		time.Sleep(250 * time.Millisecond) // the peer closes the idle connection meanwhile
+	}
+	if n := conns.Load(); n < 4 {
+		t.Fatalf("%d connections for 4 calls with the peer closing each: the closed ones were not replaced?", n)
 	}
 }

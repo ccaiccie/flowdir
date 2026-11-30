@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -295,7 +296,7 @@ func (c *Cluster) applyListener() {
 	}
 	srv := &http.Server{
 		ErrorLog: log.New(io.Discard, "", 0), Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 4 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+		WriteTimeout: 4 * time.Minute, IdleTimeout: peerIdleServer, MaxHeaderBytes: 16 << 10,
 		// the client certificate is asked for but not chain-checked (there is no CA): peerAuth compares its
 		// fingerprint with the identity the signed request claims
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert},
@@ -623,6 +624,9 @@ func (c *Cluster) callAddr(ctx context.Context, addr string, peer ClusterPeer, m
 	req.Header.Set("X-Flowdir-Peer", peerHdr)
 	req.Header.Set("X-Flowdir-Ts", ts)
 	req.Header.Set("X-Flowdir-Nonce", nonce)
+	// A kept connection the peer has just closed fails the call before the peer reads it; this header lets net/http send the
+	// same request once more on a new connection.  It is signed with a nonce, so the peer acts on it at most once either way.
+	req.Header.Set("X-Idempotency-Key", nonce)
 	bsum := sha256.Sum256(body)
 	bodyHash := hex.EncodeToString(bsum[:])
 	req.Header.Set("X-Flowdir-Body", bodyHash)
@@ -635,7 +639,11 @@ func (c *Cluster) callAddr(ctx context.Context, addr string, peer ClusterPeer, m
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		// read what the caller left (a JSON decoder stops at the end of the value) so the connection can be kept
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 256<<10))
+		resp.Body.Close()
+	}()
 	if hdr != nil {
 		for k, v := range resp.Header {
 			hdr[k] = v
@@ -2210,4 +2218,48 @@ func (c *Cluster) ForgetPeers(syncIntervalSec int) {
 	defer c.Mu.Unlock()
 	c.Info = map[string]*peerInfo{}
 	c.cfg.SyncIntervalSec = syncIntervalSec
+}
+
+// callRetryWait is the pause before a question is asked again (CallRetry).
+var callRetryWait = 250 * time.Millisecond
+
+// CallRetry is Call for a question that only reads (a search, a report, a count): asked twice it does no harm.  When the call fails
+// before half its time is used, and not with an answer from the peer (a refusal, a removed node, a wrong identity), it is asked once
+// more with the time that is left.  A lossy link most often fails that way: a connection reset, a reply cut short, a handshake lost.
+// A call that failed late (slow, not lost) is not asked again: there is no time left for it.
+func (c *Cluster) CallRetry(ctx context.Context, peer ClusterPeer, method, path string, in, out any, timeout time.Duration) error {
+	t0 := time.Now()
+	err := c.Call(ctx, peer, method, path, in, out, timeout)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	var pe *PeerError
+	if errors.As(err, &pe) || errors.Is(err, errPeerIdentity) {
+		return err
+	}
+	left := timeout - time.Since(t0)
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < left {
+		left = time.Until(dl)
+	}
+	if left-callRetryWait < timeout/2 || left-callRetryWait < 2*time.Second {
+		return err
+	}
+	select {
+	case <-time.After(callRetryWait):
+	case <-ctx.Done():
+		return err
+	}
+	if out != nil { // what the first try decoded before it was cut is not mixed into the second
+		if v := reflect.ValueOf(out); v.Kind() == reflect.Pointer && !v.IsNil() {
+			v.Elem().Set(reflect.Zero(v.Elem().Type()))
+		}
+	}
+	return c.Call(ctx, peer, method, path, in, out, left-callRetryWait)
+}
+
+// SetCallRetryWait sets the pause before a question is asked again, and returns what puts it back (tests).
+func SetCallRetryWait(d time.Duration) (restore func()) {
+	old := callRetryWait
+	callRetryWait = d
+	return func() { callRetryWait = old }
 }

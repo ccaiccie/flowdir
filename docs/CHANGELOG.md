@@ -1,5 +1,18 @@
 # Changelog
 
+## [v72] - 2026-11-30 — Reports over lossy links: kept connections, a lost answer asked for again
+
+### Changed
+- **Connections between nodes are kept open** (`clusterpin.go`, as LogDirector's since its v41). Every call to another node opened a new TCP and TLS connection and closed it after, so each report round paid two extra round trips before the far node read the question, and on a lossy link a lost handshake packet cost 1 s, then 3 s, before anything else happened. Now one transport per peer address, pinned fingerprint and own identity keeps up to 8 idle connections for 90 s. Every connection is still made by the pinned dial and checked against the pinned certificate; a kept connection is never shared between fingerprints or identities. A node keeps an idle peer connection 2 minutes (was 30 s). A call sent on a kept connection the peer has just closed is sent again once on a new one (`X-Idempotency-Key`, the request's signed nonce, so the peer acts on it at most once), and what a caller leaves unread of a reply is drained so the connection can be used again.
+- **A node's answer lost on a bad link is asked for once more** (`CallRetry`). A search or report asks every node and waits for each; on a lossy link a connection was sometimes reset, cut short or lost in its handshake, and that node was left out ("N of M nodes did not answer") though it was fine. Now, when that happens before half the node's time is used, the question is asked again once, after a 250 ms pause, with the time that is left. The questions only read, so asking twice does no harm. An answer from the node, even a refusal, is not asked again, nor is a call that failed late (slow, not lost): there would be no time for it.
+
+### Verified
+- `TestPinnedClientKeepsConnection`: 5 calls use one connection (plus the one that learns the certificate); another own identity opens its own; another fingerprint is refused.
+- `TestPinnedClientAfterThePeerClosed`: a peer that closes idle connections sooner than this node keeps them (as a node before v72 does, at 30 s) still gets every call, on a new connection; so a cluster in the middle of the rolling update to v72 is fine.
+- The lossy-link fetch test cuts every connection now: with connections kept, one uncut connection would carry the whole fetch.
+- `TestCallRetryOnALostConnection`: through a link that drops the first connection, `Call` fails and `CallRetry` gets the answer; a refusal from the peer is not asked again; a call with too little time left is not asked again.
+- `gofmt`, `go vet ./...`, `go test -race ./...`, `node --check` of every script; the archive extracts and builds with the updater's own command.
+
 ## [v71] - 2026-11-30 — Re-release of v70
 
 ### Changed

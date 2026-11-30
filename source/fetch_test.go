@@ -139,7 +139,7 @@ func TestWholePullFailsWherePiecesGetThrough(t *testing.T) {
 	}
 }
 
-// A link that cuts most connections at a random point: the pieces are asked for again, a round that gives up goes on from where it
+// A link that cuts every connection at a random point: the pieces are asked for again, a round that gives up goes on from where it
 // stopped in the next one, and what is staged is the release, byte for byte.
 func TestFetchOverALossyLink(t *testing.T) {
 	defer cluster.SetFetchTuning(16<<10, 3, 5*time.Millisecond)()
@@ -149,10 +149,9 @@ func TestFetchOverALossyLink(t *testing.T) {
 	px := newLossyProxy(t, a.addr, func(int64) int64 {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.Intn(10) < 6 { // 6 connections in 10 are cut, somewhere in the handshake or the answer
-			return int64(r.Intn(24 << 10))
-		}
-		return -1
+		// connections are kept open between requests, so one uncut connection would carry the whole fetch: every connection is
+		// cut, somewhere between the handshake and a few pieces in
+		return int64(2<<10 + r.Intn(56<<10))
 	})
 	rounds := 0
 	for {
