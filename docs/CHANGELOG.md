@@ -1,5 +1,10 @@
 # Changelog
 
+## [v71] - 2026-11-30 — Re-release of v70
+
+### Changed
+- No code changes from v70. Only the version number is new, so a cluster on v70 can try the update: the nodes fetch v71 from each other in pieces, and a node that has just restarted shows the others as "checking…" for a moment, not as down.
+
 ## [v70] - 2026-11-30 — The other nodes no longer show as down right after an update
 
 ### Changed
