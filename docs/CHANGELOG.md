@@ -1,5 +1,23 @@
 # Changelog
 
+## [v75] - 2026-11-30 — The Memory cap is flowdir's whole memory, not only its rollups
+
+### Changed
+- **Configure ▸ Settings ▸ Flow ▸ Memory cap now limits the whole flowdir process.** Before, it limited only the flow rollups held in memory, and Go's memory limit was set 5 points above it: the default 70 % let flowdir hold 75 %, and 100 % let it hold 97 %, with what else the host runs on top. LogDirector had the same design and a cluster showed hosts at 90–93 % with the cap at 50 % (fixed there in its v69). Now Go's memory limit is the cap (`ProcMemPct`, at most 92), and the rollups get the cap less the room reports need (`RollupMemPct`: 20 points, or half the cap when it is under 40). At the default, 70, flowdir stays under 70 % and keeps up to 50 % of rollups in memory (was up to 70 %, with flowdir up to 75 %); older buckets leave memory sooner and are read from their files when a report reaches back to them. The setting keeps its name and key (`settings.flow.mem_max_percent`), so no configuration changes.
+- The field has a hint, and the help says what the cap covers and that what else the host runs comes on top (on a ZFS root, the ARC, which `free` counts as used).
+
+### Added
+- **Troubleshooting bundle, `system/system.txt`: "memory: where it goes".** Go's memory limit, the rollups' size in memory against their cap and how many buckets were dropped to stay under it, the Go heap (in use, taken from the OS, given back, GC cycles) and the ZFS ARC's size and maximum (`/proc/spl/kstat/zfs/arcstats`).
+
+### Verified
+- `TestGoMemLimit` (the Go limit is the cap: 70 % by default, 50 at 50, held at 92) and `TestRollupMemPctLeavesRoomUnderTheCap` (50 at the default, 30 at 50, 15 at 30, 5 at 10, 72 at 100; never above the process share). The store's cap test now expects the rollups' share.
+- The new bundle section run in the sandbox (no ZFS there: it says "none").
+- `gofmt`, `go vet ./...`, `go test -race ./...`, `CGO_ENABLED=0 go vet/test`, `node --check` of the changed scripts, `GOOS=linux` builds for amd64, arm64, arm, 386, riscv64.
+
+### Not verified
+- Not run on a live cluster: how far memory falls depends on the flow volume and the reports asked for.
+- The ARC line was not checked against a real ZFS host.
+
 ## [v74] - 2026-11-30 — Right-click an exporter ▸ Flows
 
 ### Added

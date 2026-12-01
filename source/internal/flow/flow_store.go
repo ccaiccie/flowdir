@@ -168,7 +168,7 @@ func machineMemory() uint64 {
 	return total
 }
 
-// SetMemCap sets the cap on memory: pct percent of the machine's memory (0 = 70), or mb megabytes when that is set.
+// SetMemCap sets the cap on memory: the Memory cap pct (0 = 70; the rollups get RollupMemPct of it), or mb megabytes when that is set.
 func (s *FlowStore) SetMemCap(pct, mb int) {
 	s.mu.Lock()
 	s.memPct, s.memMB = pct, mb
@@ -179,10 +179,7 @@ func (s *FlowStore) memCapLocked() (uint64, bool) {
 	if s.memMB > 0 {
 		return uint64(s.memMB) << 20, true
 	}
-	pct := s.memPct
-	if pct <= 0 {
-		pct = core.DefaultMemPct
-	}
+	pct := core.RollupMemPct(s.memPct) // the Memory cap is the whole process's; the rollups get it less the room reports need
 	t := s.memTotal()
 	if t == 0 {
 		return 0, false

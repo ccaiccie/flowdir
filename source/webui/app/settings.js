@@ -139,7 +139,7 @@ const FLOW_FIELDS = [
   { shared: true, k: "chart_hover", l: "Chart mouseover", t: "bool" },
   { k: "flow_dir", l: "Storage folder", t: "text", hint: "This node only. Applied at restart." },
   { shared: true, k: "dir_max_percent", l: "Disk cap", unit: "%", t: "int", min: 1, max: 100, def: 90 },
-  { shared: true, k: "mem_max_percent", l: "Memory cap", unit: "%", t: "int", min: 1, max: 100, def: 70 },
+  { shared: true, k: "mem_max_percent", l: "Memory cap", unit: "%", t: "int", min: 1, max: 100, def: 70, hint: "All of flowdir: rollups and reports." },
 ];
 const LLDP_FIELDS = [
   { shared: true, k: "lldp", l: "Run LLDP on every node", t: "bool" },

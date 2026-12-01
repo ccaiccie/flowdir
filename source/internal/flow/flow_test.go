@@ -795,12 +795,12 @@ func TestFlowMemCapIsFIFO(t *testing.T) {
 	s.mu.Lock()
 	s.enforceMemLocked(tNow)
 	s.mu.Unlock()
-	if len(s.min) != 10 || len(s.hour) != 1 || s.memCap != (1<<30)/100*core.DefaultMemPct {
+	if len(s.min) != 10 || len(s.hour) != 1 || s.memCap != (1<<30)/100*uint64(core.RollupMemPct(0)) {
 		t.Fatalf("a store within the default cap lost buckets or got the wrong cap: %d min %d hour cap %d", len(s.min), len(s.hour), s.memCap)
 	}
 	// room for 6 buckets: the hourly one (oldest) goes first, then the oldest minutes; the newest minute stays
 	s.memTotal = func() uint64 { return (per*6 + per/2) * 2 } // 50% of this is six and a half buckets
-	s.SetMemCap(50, 0)
+	s.SetMemCap(70, 0)                                        // a 70 % cap gives the rollups 50 % (RollupMemPct)
 	s.mu.Lock()
 	s.enforceMemLocked(tNow)
 	s.mu.Unlock()
