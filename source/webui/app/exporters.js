@@ -59,7 +59,7 @@ VIEWS.exporters = (() => {
     clear(bodyEl).append(list.length
       ? h("div", { class: "scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Name", "Address", "Format", "Last seen", "Records", "Sampling", "Node"].map((x, i) => h("th", { class: i === 4 || i === 5 ? "num" : "" }, x)))),
-        h("tbody", {}, list.map((e) => h("tr", { class: Date.now() / 1000 - e.last_seen > 600 ? "muted" : "", oncontextmenu: rowMenu(netToolMenu(e.addr)) },
+        h("tbody", {}, list.map((e) => h("tr", { class: Date.now() / 1000 - e.last_seen > 600 ? "muted" : "", oncontextmenu: rowMenu([["Flows", () => { state.prefill.flow = "exporter=" + e.addr; selectTab("flow"); }], ...netToolMenu(e.addr)]) },
           h("td", { title: [e.rdns ? "DNS name: " + e.rdns : "", e.name && e.name !== e.host ? "Exporters entry: " + e.name : ""].filter(Boolean).join("\n") }, e.host || e.name || "–"),
           h("td", { class: "mono" }, e.addr), h("td", {}, e.format || "–"),
           h("td", {}, ago(e.last_seen)), h("td", { class: "num" }, count(e.records)), h("td", { class: "num" }, e.sampling_rate ? "1 in " + e.sampling_rate : "–"), h("td", { class: "mono" }, e.node || "–"))))))

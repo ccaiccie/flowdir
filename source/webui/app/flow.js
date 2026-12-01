@@ -248,21 +248,26 @@ VIEWS.flow = (() => {
     const note = r.note && !nodeErr ? h("span", { class: "muted small", title: r.note }, " ⓘ") : null;
     const byName = (BYS.find(([id]) => id === kept.by) || [, ""])[1];
     // a conversation is two addresses: two columns, so the addresses line up row under row (one column let the second start wherever the first ended)
-    const conv = kept.by === "conversation";
-    const csvRows = () => [[...(conv ? ["Host A", "Host B"] : [byName]), "Bytes", "Packets", "Flows", "Share (%)", "Average (bits/s)"],
-      ...rows.map((x) => [...(conv ? [x.group.a, x.group.b] : [labelText(x)]), x.bytes, x.packets, x.flows, csvNum(x.share_pct), csvNum(x.avg_bits_per_sec)])];
+    // a flow is two addresses and a service: three columns, so the service lines up row under row too
+    const svcText = (x) => ((x.names || {}).proto || x.group.proto) + "/" + svcName(x);
+    const svcCell = (x) => h("button", { type: "button", class: "qlink", title: "Only this service", onclick: () => drill({ port: x.group.port, proto: x.group.proto }) }, svcText(x));
+    const cols = kept.by === "conversation" ? [["Host A", (x) => addr(x, "a"), (x) => x.group.a], ["Host B", (x) => addr(x, "b"), (x) => x.group.b]]
+      : kept.by === "flow" ? [["Source", (x) => addr(x, "src", "src"), (x) => x.group.src], ["Destination", (x) => addr(x, "dst", "dst"), (x) => x.group.dst], ["Service", svcCell, svcText, "qc-svc"]]
+      : [[byName, label, labelText]];
+    const csvRows = () => [[...cols.map((c) => c[0]), "Bytes", "Packets", "Flows", "Share (%)", "Average (bits/s)"],
+      ...rows.map((x) => [...cols.map((c) => c[2](x)), x.bytes, x.packets, x.flows, csvNum(x.share_pct), csvNum(x.avg_bits_per_sec)])];
     const body = rows.length
       ? h("div", { class: "scroll" }, h("table", { class: "qflows" },   // fixed widths: the columns do not move from report to report
-        h("thead", {}, h("tr", {}, h("th", {}, ""), ...(conv ? [h("th", {}, "Host A"), h("th", {}, "Host B")] : [h("th", {}, byName)]), h("th", { class: "num qc-bytes" }, "Bytes"), h("th", { class: "qc-share" }, "Share"), h("th", { class: "num qc-avg" }, "Average"), h("th", { class: "num qc-pkts" }, "Packets"), h("th", { class: "num qc-flows" }, "Flows"))),
+        h("thead", {}, h("tr", {}, h("th", {}, ""), ...cols.map((c) => h("th", { class: c[3] || null }, c[0])), h("th", { class: "num qc-bytes" }, "Bytes"), h("th", { class: "qc-share" }, "Share"), h("th", { class: "num qc-avg" }, "Average"), h("th", { class: "num qc-pkts" }, "Packets"), h("th", { class: "num qc-flows" }, "Flows"))),
         h("tbody", {}, rows.map((x, k) => {
           const share = h("span", { class: "qshare " + (k < TOP ? "t" + (k + 1) : "t-other") }, h("span", { class: "qfill" }));
           share.firstChild.style.width = Math.max(0, Math.min(100, x.share_pct || 0)) + "%";
           return h("tr", {}, h("td", {}, h("span", { class: "sw " + (k < TOP ? "t" + (k + 1) : "t-other") })),
-            ...(conv ? [h("td", { class: "qnamec" }, addr(x, "a")), h("td", { class: "qnamec" }, addr(x, "b"))] : [h("td", { class: "qnamec", title: labelText(x) }, label(x))]),
+            ...cols.map((c) => h("td", { class: "qnamec", title: c[2](x) }, c[1](x))),
             h("td", { class: "num" }, bytes(x.bytes)), h("td", { class: "qsharec" }, share, h("span", { class: "small" }, " " + (x.share_pct || 0).toFixed(1) + "%")),
             h("td", { class: "num" }, bits(x.avg_bits_per_sec || 0)), h("td", { class: "num" }, count(x.packets)), h("td", { class: "num" }, count(x.flows)));
         }),
-        r.other ? h("tr", { class: "muted" }, h("td", {}, h("span", { class: "sw t-other" })), h("td", { colspan: conv ? "2" : null }, "Everything smaller"), h("td", { class: "num" }, bytes(r.other.bytes)), h("td", {}, ""), h("td", {}, ""), h("td", { class: "num" }, count(r.other.packets)), h("td", { class: "num" }, count(r.other.flows))) : null)))
+        r.other ? h("tr", { class: "muted" }, h("td", {}, h("span", { class: "sw t-other" })), h("td", { colspan: cols.length > 1 ? String(cols.length) : null }, "Everything smaller"), h("td", { class: "num" }, bytes(r.other.bytes)), h("td", {}, ""), h("td", {}, ""), h("td", { class: "num" }, count(r.other.packets)), h("td", { class: "num" }, count(r.other.flows))) : null)))
       : h("div", { class: "empty" }, "No flows in this range.");
     // the filter box lives in this card's header, which is built again on every report: keep the cursor where it was
     const typingNow = document.activeElement === filterIn, at0 = filterIn.selectionStart, at1 = filterIn.selectionEnd;

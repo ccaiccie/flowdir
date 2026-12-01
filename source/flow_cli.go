@@ -75,7 +75,7 @@ func rowLabel(by string, r flow.FlowRow) []string {
 	case "protocol":
 		return []string{r.Names["proto"]}
 	case "interface":
-		return []string{nm("exporter"), "if " + r.Key["ifindex"], r.Key["direction"]}
+		return []string{nm("exporter"), core.FirstNonEmpty(r.Names["interface"], "if "+r.Key["ifindex"]), r.Key["direction"]}
 	case "exporter":
 		return []string{nm("exporter")}
 	case "host", "src", "dst":

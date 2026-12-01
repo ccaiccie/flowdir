@@ -321,7 +321,7 @@ const membersText = (ms) => "Serving nodes: " + (ms.length || "none yet");   // 
     devs.forEach((x, i) => {
       const { x: px, y } = devAt(i), mx = px + SW / 2;
       lines.push(sv("line", { x1: cx, y1: CY + R, x2: mx, y2: y, class: "edge" + (x.status === "bad" ? " down" : "") }));
-      shapes.push(sv("g", { class: "shape st-" + x.status, tabindex: "0", role: "button", "aria-label": "Exporter " + expLabel(x), onclick: goFlow(x), oncontextmenu: rowMenu(netToolMenu(x.addr)),
+      shapes.push(sv("g", { class: "shape st-" + x.status, tabindex: "0", role: "button", "aria-label": "Exporter " + expLabel(x), onclick: goFlow(x), oncontextmenu: rowMenu([["Flows", goFlow(x)], ...netToolMenu(x.addr)]),
         onkeydown: (e) => { if (e.key === "Enter") goFlow(x)(e); } },
         sv("title", {}, expTip(x)),
         sv("rect", { x: px, y, width: SW, height: SH, rx: 4 }),
@@ -345,7 +345,7 @@ const membersText = (ms) => "Serving nodes: " + (ms.length || "none yet");   // 
       };
       lines.push(sv("line", { x1: cx, y1: CY + R, x2: mx, y2: y, class: "edge thin" + (x.status === "bad" ? " down" : "") }));
       shapes.push(sv("g", { class: "shape dotsq st-" + c, tabindex: "0", role: "button", "aria-label": "Exporter " + expLabel(x),
-        onclick: goFlow(x), oncontextmenu: rowMenu(netToolMenu(x.addr)), onmouseenter: showHov, onmouseleave: hideHov, onfocus: showHov, onblur: hideHov,
+        onclick: goFlow(x), oncontextmenu: rowMenu([["Flows", goFlow(x)], ...netToolMenu(x.addr)]), onmouseenter: showHov, onmouseleave: hideHov, onfocus: showHov, onblur: hideHov,
         onkeydown: (e) => { if (e.key === "Enter") goFlow(x)(e); } },
         sv("title", {}, expTip(x)),
         sv("rect", { x: px, y, width: DS, height: DS, rx: 2 })));

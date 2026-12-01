@@ -493,6 +493,23 @@ func (s *FlowService) exporterName(a netip.Addr) string {
 	return best
 }
 
+// exporterLabel is what a row calls exporter a: the entry's name when the entry stands for that one address, "" when the entry is a
+// network (a name such as "any" or "branches" is shared by every exporter in it and would make them all look the same).
+func (s *FlowService) exporterLabel(a netip.Addr) string {
+	s.expMu.RLock()
+	defer s.expMu.RUnlock()
+	best, bits := "", -1
+	for _, n := range s.ExpNets {
+		if n.P.Contains(a) && n.P.Bits() > bits {
+			best, bits = n.Name, n.P.Bits()
+		}
+	}
+	if bits != a.BitLen() {
+		return ""
+	}
+	return best
+}
+
 // exporterPrefixes finds the addresses of an entry by its name (case ignored).
 func (s *FlowService) exporterPrefixes(name string) []netip.Prefix {
 	s.expMu.RLock()

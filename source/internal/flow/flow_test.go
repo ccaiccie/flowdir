@@ -1089,3 +1089,26 @@ func TestFlowExporterAllowedAndNamed(t *testing.T) {
 		t.Error("an exporter that was removed is still accepted")
 	}
 }
+
+// An entry for a network ("any" 0.0.0.0/0) must not give every exporter in it the same name in a report: each keeps its
+// address (or its DNS name); an entry for one address still names it.
+func TestExporterLabelOnlyForOneAddress(t *testing.T) {
+	s := &FlowService{ExpNets: []FlowExpNet{
+		{P: netip.MustParsePrefix("0.0.0.0/0"), Name: "any"},
+		{P: netip.MustParsePrefix("10.20.0.0/16"), Name: "branches"},
+		{P: netip.MustParsePrefix("10.9.0.1/32"), Name: "core"},
+		{P: netip.MustParsePrefix("2001:db8::1/128"), Name: "v6core"},
+	}}
+	for addr, want := range map[string]string{
+		"10.9.0.1": "core", "2001:db8::1": "v6core",
+		"10.9.0.2": "", "10.20.1.1": "", "192.0.2.1": "",
+	} {
+		a := netip.MustParseAddr(addr)
+		if got := s.exporterLabel(a); got != want {
+			t.Errorf("label of %s is %q, want %q", addr, got, want)
+		}
+		if s.exporterName(a) == "" {
+			t.Errorf("%s should still be accepted", addr)
+		}
+	}
+}

@@ -619,6 +619,9 @@ func (s *FlowService) dress(a *FlowAnswer, q FlowQuery) {
 				addrs = append(addrs, x)
 			}
 		}
+		if x, err := netip.ParseAddr(r.Key["exporter"]); err == nil && s.exporterLabel(x) == "" {
+			addrs = append(addrs, x) // an exporter that a network entry let in is named by its DNS name
+		}
 	}
 	dns := s.Dns.names(addrs, 1500*time.Millisecond)
 	totalM := metricOfRow(a.Total, q.Metric)
@@ -634,7 +637,11 @@ func (s *FlowService) dress(a *FlowAnswer, q FlowQuery) {
 		}
 		if e, ok := r.Key["exporter"]; ok {
 			if x, err := netip.ParseAddr(e); err == nil {
-				if n := s.exporterName(x); n != "" {
+				// an entry for this one address names it; one for a network ("any", "branches") would give every exporter in it
+				// the same name, so those are named by their DNS name, or not at all (the address shows)
+				if n := s.exporterLabel(x); n != "" {
+					names["exporter"] = n
+				} else if n := dns[x]; n != "" {
 					names["exporter"] = n
 				}
 			}

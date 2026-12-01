@@ -1,5 +1,37 @@
 # Changelog
 
+## [v74] - 2026-11-30 — Right-click an exporter ▸ Flows
+
+### Added
+- **Flows** is the first item of an exporter's right-click menu, above Ping, Traceroute, Scan, Lookup and Whois: on Topology (full-size and small squares) and on Monitor ▸ Exporters. It opens the Flows page filtered to that exporter (`exporter=<address>`), as a left-click on a Topology square already did. The address is used, not the entry's name, so a network entry such as `any` still narrows to the one device.
+- Help for Topology mentions it.
+
+### Verified
+- Headless Chromium on Monitor ▸ Exporters with mocked data: the menu reads Flows, Ping, Traceroute, Scan, Lookup, Whois; choosing Flows opens the Flows page with `exporter=10.128.254.128` in the filter box and asks for the report with that filter. No script errors.
+- `node --check` of the changed scripts; `gofmt`, `go vet ./...`, `go test -race ./...`.
+
+### Not verified
+- The Topology menu was not driven in a browser (it needs a live gateway layout); it uses the same `goFlow` handler as the left-click there.
+
+## [v73] - 2026-11-30 — Exporters told apart in reports; Flows in three columns
+
+### Fixed
+- **Every exporter was called "any".** An exporter entry for a network (`any` = `0.0.0.0/0`, or `branches` = `10.20.0.0/16`) gave its name to every exporter in it, so **Top Exporters** read "any 10.128.242.169", "any 10.128.242.88", … and **Top Interfaces** read "any if 32 in", "any if 8 out", … with no way to tell which router an interface was on. Now a report uses an entry's name only when the entry is for that one address (`exporterLabel`); an exporter let in by a network entry is shown by its DNS name, or by its address when it has none. Filters are unchanged: `exporter=any` still means every exporter in that entry. **Monitor ▸ Exporters** and Topology are unchanged.
+- `--flow-top --by interface` on the command line printed "if N" even when the exporter had sent the interface's name; it prints the name now, as the GUI does.
+
+### Changed
+- **Flows (group by flow) has Source, Destination and Service columns**, as Conversations has Host A and Host B. The protocol/port no longer trails whichever address ended last; it lines up row under row and is clickable (only this service). The CSV export has the same three columns.
+- Help for Configure ▸ Exporters says how a network entry is shown in reports.
+
+### Verified
+- `TestExporterLabelOnlyForOneAddress`: a `/32` or `/128` entry names its exporter; `0.0.0.0/0` and a `/16` entry name none (the address or DNS name shows), and those exporters are still accepted.
+- Flows table rendered in headless Chromium (dark and light) against mocked report data: three columns, aligned; no script errors.
+- `gofmt`, `go vet ./...`, `go test -race ./...` (native, with PAM), `CGO_ENABLED=0 go vet/test`, `node --check` of the changed scripts, `GOOS=linux` builds for amd64, arm64, arm, 386, riscv64.
+
+### Not verified
+- Not run against real exporters or a live cluster; the DNS names shown depend on the PTR records of the exporters' addresses.
+- Interface names still only come from exporters that send them (IPFIX/NetFlow v9 options with interfaceName or interfaceDescription). An exporter that does not shows "if N".
+
 ## [v72] - 2026-11-30 — Reports over lossy links: kept connections, a lost answer asked for again
 
 ### Changed
