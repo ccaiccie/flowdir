@@ -1,5 +1,9 @@
 # Changelog
 
+## [v78] - 2026-12-02 — Drag the exporters on the topology map again
+
+**The Exporters can be dragged again on Topology.** Their squares were always drawn by name. Drag one to another place and the order is saved with the gateway (`device_order`, the addresses, shared by the cluster); the dashed outline shows where it will land and Escape puts it back. Exporters not in the saved order come after it, by name. Dragging is off while the filter is used or the small squares are shown. Checked: the order list (test) and the scripts' syntax; not driven in a browser.
+
 ## [v77] - 2026-12-02 — The dashboard look on every page
 
 The web UI now looks like the indir dashboard: rounded cards with the gradient line on top, stat tiles with the corner disc, and a hero ring and tiles on Alerts, Capture, Cluster, Gateways, Log, Nodes, Node, Scheduler, Updates, Users, History and the Anycast pages, with the shared page kit (`app/kit.js`) and the Dashboard styles. The Flow and Exporters pages keep their layout; their tiles and charts take the new look from the styles. No daemon behaviour changed.

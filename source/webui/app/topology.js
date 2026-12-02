@@ -131,7 +131,13 @@ const membersText = (ms) => "Serving nodes: " + (ms.length || "none yet");   // 
     }
     const out = [...by.values()];
     for (const x of out) x.status = now - x.last > EXP_LATE ? "bad" : now - x.last > EXP_QUIET ? "warn" : "ok";
-    return out.sort((a, b) => String(expLabel(a)).localeCompare(String(expLabel(b)), undefined, { numeric: true }));
+    // the order the gateway was given by dragging (device_order: addresses), then by name
+    const ord = g.device_order || [];
+    return out.sort((a, b) => {
+      const ia = ord.indexOf(a.addr), ib = ord.indexOf(b.addr);
+      if (ia >= 0 || ib >= 0) return ia < 0 ? 1 : ib < 0 ? -1 : ia - ib;
+      return String(expLabel(a)).localeCompare(String(expLabel(b)), undefined, { numeric: true });
+    });
   }
   // the top line of an exporter's square: the host part of the name its address reverse-looks-up to (sw1 for sw1.example.com), else the name
   // of its Configure ▸ Exporters entry, else the address; the second line is the address (when it is not the top line); the format is in the tooltip
@@ -320,8 +326,12 @@ const membersText = (ms) => "Serving nodes: " + (ms.length || "none yet");   // 
     const goFlow = (x) => () => { state.prefill.flow = "exporter=" + x.addr; selectTab("flow"); };   // a click opens the Flows page on that exporter's traffic
     devs.forEach((x, i) => {
       const { x: px, y } = devAt(i), mx = px + SW / 2;
+      // drag a square to another place: the order is saved with the gateway (not while the filter is used or the small squares are shown: not every one is drawn)
+      const drag = { axis: "xy", n: dotMode || words.length ? 0 : devs.length, index: i, pos: { x: px, y }, slot: devAt, group: "dev:" + x.addr,
+        ghost: (k) => sv("rect", { class: "dropslot", x: devAt(k).x, y: devAt(k).y, width: SW, height: SH, rx: 4 }),
+        drop: (k) => { const ids = devs.map((e) => e.addr); reorder(ids, i, k); g.device_order = ids.concat((g.device_order || []).filter((a) => !ids.includes(a))); commit(); } };
       lines.push(sv("line", { x1: cx, y1: CY + R, x2: mx, y2: y, class: "edge" + (x.status === "bad" ? " down" : "") }));
-      shapes.push(sv("g", { class: "shape st-" + x.status, tabindex: "0", role: "button", "aria-label": "Exporter " + expLabel(x), onclick: goFlow(x), oncontextmenu: rowMenu([["Flows", goFlow(x)], ...netToolMenu(x.addr)]),
+      shapes.push(sv("g", { class: "shape drag st-" + x.status, "data-col": "dev:" + x.addr, onpointerdown: dragStart(drag), tabindex: "0", role: "button", "aria-label": "Exporter " + expLabel(x), onclick: goFlow(x), oncontextmenu: rowMenu([["Flows", goFlow(x)], ...netToolMenu(x.addr)]),
         onkeydown: (e) => { if (e.key === "Enter") goFlow(x)(e); } },
         sv("title", {}, expTip(x)),
         sv("rect", { x: px, y, width: SW, height: SH, rx: 4 }),
