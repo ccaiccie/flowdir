@@ -1,5 +1,13 @@
 # Changelog
 
+## [v77] - 2026-12-02 — The dashboard look on every page
+
+The web UI now looks like the indir dashboard: rounded cards with the gradient line on top, stat tiles with the corner disc, and a hero ring and tiles on Alerts, Capture, Cluster, Gateways, Log, Nodes, Node, Scheduler, Updates, Users, History and the Anycast pages, with the shared page kit (`app/kit.js`) and the Dashboard styles. The Flow and Exporters pages keep their layout; their tiles and charts take the new look from the styles. No daemon behaviour changed.
+
+Verified: every `app/*.js` passes `node --check`; Alerts and Exporters rendered in headless Chrome against stub data; go vet and go test pass; builds for amd64, arm64, arm, 386 and riscv64.
+
+Not verified: the Flow page was not rendered (its data was not stubbed); the other ported pages were not screenshotted; a live node; the ring behaviour in a real browser. Not changed: Settings and Host pages. Not ported (indir-only): topology Recheck and the combined filter/search box.
+
 ## [v76] - 2026-12-01 — The cluster no longer splits when the primary's host is renamed
 
 ### Fixed
