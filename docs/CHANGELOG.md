@@ -1,5 +1,11 @@
 # Changelog
 
+## [v81] - 2026-12-03 — An exporter that several gateways hear is reported from the one you are at
+
+An exporter that sends to more than one gateway (a switch with a collector at each site) is heard by a node of each of them. A report made on a node that is at one of those gateways now counts the exporter only from the nodes that heard it on such a gateway: from Noida, a switch that phx and noid both hear is noid's flows, not phx's and not the two added up (the deduplication keeps one exporter's count of a flow, so it did not remove the same exporter on two nodes). Each node says which gateways heard each exporter (it already did, for the Topology page); the node that asks tells the others which exporters to leave out, by a not-term added to the filter, and for the first round of a deduplicated report too. The Node picker therefore chooses the view. A node at none of the exporter's gateways, an exporter one gateway hears, and a node that cannot say where it heard it keep counting as before, and a report that names nodes itself (node=) is not narrowed. Which exporters each node hears is asked of the cluster once in twenty seconds.
+
+A node that leaves an exporter out does not count the "other" remainder line of its reports either (an expression never matches it).
+
 ## [v80] - 2026-12-03 — The GUI is compressed on its way to the browser
 
 The GUI's answers to a browser are compressed with gzip when the browser says it takes it (every browser does): the page, its scripts and styles (about a megabyte in all) and the JSON of the API. Archives, images, event streams, a range of a file and answers with no body are sent as they are. Nothing to configure.

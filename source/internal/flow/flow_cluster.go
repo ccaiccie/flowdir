@@ -384,6 +384,7 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 	var times0 []NodeTime
 	var exps map[string]map[netip.Addr]struct{}
 	one := false
+	skips := s.siteSkips(ctx)
 	if dedupes(q) {
 		one, exps = s.nodeExps(ctx, q)
 	}
@@ -393,7 +394,9 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 	} else if dedupes(q) {
 		// the first round: what every exporter counted of every flow, to find the ones several exporters reported
 		q.Losers = nil
-		dr, e0, _, t0 := s.fan(ctx, flowQueryMsg{Op: "digest", Query: q})
+		dr, e0, _, t0 := s.fanEach(ctx, func(node string) flowQueryMsg {
+			return flowQueryMsg{Op: "digest", Query: withoutExporters(q, skips[node])}
+		})
 		times0 = t0
 		errs0 = e0
 		var ds []FlowDigest
@@ -408,7 +411,7 @@ func (s *FlowService) Report(ctx context.Context, q FlowQuery) (FlowAnswer, []No
 	}
 	all := q.Losers
 	reps, errs, n, times := s.fanEach(ctx, func(node string) flowQueryMsg {
-		qq := q
+		qq := withoutExporters(q, skips[node])
 		if len(all) > 0 {
 			e, known := exps[node]
 			qq.Losers = losersFor(all, e, known)

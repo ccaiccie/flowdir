@@ -83,6 +83,7 @@ type FlowService struct {
 	tmplDirty atomic.Bool // a template or rate was learned since templates.json was written
 	sup       *core.Supervisor
 	cl        *cluster.Cluster // the cluster this node is in (nil: none)
+	site      flowSite         // which nodes leave which exporters out of a report made here (flow_site.go)
 	stateDir  string
 	Store     *FlowStore     `json:"-"`
 	Tmpls     *flowTemplates `json:"-"`
