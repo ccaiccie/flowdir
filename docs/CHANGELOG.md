@@ -1,5 +1,17 @@
 # Changelog
 
+## [v84] - 2026-12-07 — CodeQL alert: TSIG key-file path
+
+### Changed
+- A TSIG key-file path with `..` anywhere in it is now refused, including in a file name such as `k..key` (before, only a `..` path element was). This is the form of the check CodeQL's path-injection query recognizes (alert #10). It does not limit which absolute path an administrator can name.
+- Alerts #8, #9 and #11 are not changed in code: skipping the LDAP certificate check is an administrator's setting, and the TLS check tool accepts any certificate and TLS 1.0 on purpose so it can report on them.
+
+### Verified
+- `gofmt -l .`, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0` vet and test, cross-compiles for linux amd64, arm64, arm, 386 and riscv64 (cgo off, so the PAM stub).
+
+### Not verified
+- CodeQL was not run here: whether GitHub closes alert #10 on the next scan is not confirmed.
+
 ## [v83] - 2026-12-07 — Backups leave out the collected flows
 
 ### Changed

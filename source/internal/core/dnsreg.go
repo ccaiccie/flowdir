@@ -413,16 +413,11 @@ var (
 	keySecretRe = regexp.MustCompile(`secret\s+"([^"]+)"`)
 )
 
-// tsigKeyFile reports whether spec names an existing key file.  A path with a ".." element or a NUL is never one (it is then
+// tsigKeyFile reports whether spec names an existing key file.  A path with ".." anywhere in it or a NUL is never one (it is then
 // read as name:secret and refused), so a setting cannot steer the daemon, which runs as root, out of the directory it names.
 func tsigKeyFile(spec string) (string, bool) {
-	if strings.ContainsRune(spec, 0) {
+	if strings.ContainsRune(spec, 0) || strings.Contains(spec, "..") {
 		return "", false
-	}
-	for _, e := range strings.FieldsFunc(spec, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if e == ".." {
-			return "", false
-		}
 	}
 	if st, err := os.Stat(spec); err != nil || st.IsDir() {
 		return "", false
