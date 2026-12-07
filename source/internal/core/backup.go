@@ -375,19 +375,25 @@ type backupManifest struct {
 const backupManifestName = "MANIFEST.json"
 const backupExternalConf = "_config/"
 
+// backupFlowFile matches the flow store's rollup files (h-<hour>.gob, m-<hour>-<n>.gob).
+var backupFlowFile = regexp.MustCompile(`^(h-[0-9]+|m-[0-9]+-[0-9]+)\.gob(\.tmp)?$`)
+
 // backupSkip says whether a path of the state directory is left out: what is only a copy of something that comes back
-// (staged upgrades, downloaded block lists, statistics), what belongs to this run of the daemon (sessions, the log) and
-// the backup's own working files.
+// (staged upgrades, downloaded block lists, statistics), what belongs to this run of the daemon (sessions, the log),
+// the collected flows (the "flow" folder, and the rollup files of a flow_dir elsewhere in the state directory) and the
+// backup's own working files.
 func backupSkip(rel string) bool {
 	top := rel
 	if i := strings.IndexByte(rel, '/'); i >= 0 {
 		top = rel[:i]
 	}
 	switch top {
-	case "update", "blocklists", "pairs", "capture":
+	case "update", "blocklists", "pairs", "capture", "flow":
 		return true
 	}
 	switch {
+	case backupFlowFile.MatchString(path.Base(rel)):
+		return true
 	case rel == SessionsFile, rel == "stats.json.gz":
 		return true
 	case rel == backupLogName || strings.HasPrefix(rel, backupLogName+"."):

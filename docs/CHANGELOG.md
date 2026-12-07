@@ -1,5 +1,17 @@
 # Changelog
 
+## [v83] - 2026-12-07 — Backups leave out the collected flows
+
+### Changed
+- The nightly (and manual) backup no longer packs the collected flows. It walked the whole state directory, which holds the flow store in `flow/` by default. The `flow` folder is now skipped (with its `templates.json`, which exporters fill again), and so are rollup files anywhere else in the state directory (a `flow_dir` set inside it). A `flow_dir` outside the state directory was never backed up.
+- Backups already on the servers are unchanged and go as newer ones push them past **Keep**. Restoring one made by v82 or earlier still puts its flows back in place of the node's current ones.
+
+### Verified
+- `gofmt -l .`, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0` vet and test, cross-compiles for linux amd64, arm64, arm, 386 and riscv64 (cgo off, so the PAM stub), `node --check webui/help.js`. New `TestBackupLeavesOutTheCollectedFlows` packs and unpacks an archive from a state directory holding flows.
+
+### Not verified
+- A real backup to an SFTP server from a running cluster.
+
 ## [v82] - 2026-12-04 — upgrades no longer need a reboot when the Go toolchain gets killed
 
 - A node could fail an update with "go build failed: signal: terminated" a few seconds into the build (seen with the snap-packaged Go) and keep failing until rebooted. The updater now retries the build up to 3 times when the toolchain dies from a signal; real compile errors and the timeout still fail at once.

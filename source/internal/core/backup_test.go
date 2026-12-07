@@ -117,6 +117,42 @@ func TestBackupArchiveHoldsTheStateAndLeavesOutTheRest(t *testing.T) {
 	}
 }
 
+func TestBackupLeavesOutTheCollectedFlows(t *testing.T) {
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	writeTree(t, state, map[string]string{
+		"flowdir.conf":             "CONF",
+		"versions/1.json":          "V1",
+		"flow/h-1796601600.gob":    "x",
+		"flow/m-1796601600-17.gob": "x",
+		"flow/templates.json":      "x",
+		"store/a/h-1796601600.gob": "x", // a flow_dir of its own inside the state directory
+		"m-1796601600-17.gob":      "x", // flow_dir set to the state directory itself
+		"h-1796601600.gob.tmp":     "x",
+	})
+	var buf bytes.Buffer
+	n, err := writeBackupArchive(&buf, "", state, filepath.Join(state, "flowdir.conf"), "ns1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(base, "out")
+	if _, err := readBackupArchive(&buf, "", out); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(out, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	sort.Strings(got)
+	if want := "flowdir.conf versions/1.json"; n != 2 || strings.Join(got, " ") != want {
+		t.Fatalf("%d files: %v, want %s", n, got, want)
+	}
+}
+
 func TestBackupRestoreReplacesAndKeepsWhatWasThere(t *testing.T) {
 	base := t.TempDir()
 	state := filepath.Join(base, "state")
