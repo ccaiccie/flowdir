@@ -1,5 +1,16 @@
 # Changelog
 
+## [v85] - 2026-12-11 — Flows opens set from the address
+
+### Added
+- `#flow?filter=exporter%3D10.0.5.1&range=1h&by=host&metric=bytes` opens Flows with that filter, range, grouping and measure already set, so a page elsewhere can link to one device's flows. Unknown names and values are ignored; the page behaves as before when the address has no query.
+
+### Verified
+- `node --check`; a browser run that opened the address and saw the filter box, menus and the request carry the values.
+
+### Not verified
+- Through a real login: the login form is drawn by the page itself, so the address is kept, but this was not run against a real sign-in.
+
 ## [v84] - 2026-12-07 — CodeQL alert: TSIG key-file path
 
 ### Changed

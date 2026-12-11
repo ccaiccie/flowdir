@@ -24,6 +24,14 @@ VIEWS.flow = (() => {
   const TOP = 8;   // the groups the chart draws; the rest of the traffic is "Other"
   // what the page keeps when it is left and come back to
   const kept = { range: "15m", by: "conversation", metric: "bytes", filter: "" };
+  // An address like #flow?filter=exporter%3D10.0.5.1&range=1h&by=host opens the page already set (a link from another page); unknown names and values are ignored.
+  if (/^#flow\?/.test(location.hash)) {
+    const q = new URLSearchParams(location.hash.slice(6));
+    if (RANGES.some(([id]) => id === q.get("range"))) kept.range = q.get("range");
+    if (BYS.some(([id]) => id === q.get("by"))) kept.by = q.get("by");
+    if (METRICS.some(([id]) => id === q.get("metric"))) kept.metric = q.get("metric");
+    if (q.get("filter")) kept.filter = q.get("filter").slice(0, 500);
+  }
 
   const bytes = (v) => { let f = Number(v) || 0; for (const u of ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]) { if (f < 1024 || u === "PiB") return (u === "B" ? f : f.toFixed(f < 10 ? 2 : 1)) + " " + u; f /= 1024; } return ""; };
   const bits = (v) => (v >= 1e9 ? (v / 1e9).toFixed(2) + " Gb/s" : v >= 1e6 ? (v / 1e6).toFixed(v >= 1e8 ? 0 : 2) + " Mb/s" : v >= 1e3 ? (v / 1e3).toFixed(v >= 1e5 ? 0 : 1) + " kb/s" : Math.round(v) + " b/s");
