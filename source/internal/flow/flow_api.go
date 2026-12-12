@@ -36,7 +36,7 @@ func freebindControlUDP(network, address string, c syscall.RawConn) error {
 	return serr
 }
 
-var flowProtoNames = map[uint8]string{1: "icmp", 2: "igmp", 4: "ipip", 6: "tcp", 17: "udp", 41: "ipv6", 47: "gre", 50: "esp", 51: "ah", 58: "icmpv6", 88: "eigrp", 89: "ospf", 103: "pim", 112: "vrrp", 132: "sctp"}
+var flowProtoNames = core.FlowProtoNames
 
 var flowServiceNames = map[uint16]string{
 	20: "ftp-data", 21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 67: "dhcp", 68: "dhcp", 69: "tftp", 80: "http", 88: "kerberos",
@@ -54,6 +54,20 @@ func flowProtoName(p uint8) string {
 	}
 	return strconv.Itoa(int(p))
 }
+
+// flowServiceName is what a protocol and port are called: the owner's name, else the well-known one (TCP and UDP), else "".
+func flowServiceName(own map[string]string, proto uint8, port uint16) string {
+	if n := own[flowProtoName(proto)+"/"+strconv.Itoa(int(port))]; n != "" {
+		return n
+	}
+	if proto == 6 || proto == 17 {
+		return flowServiceNames[port]
+	}
+	return ""
+}
+
+// BuiltinServiceName is the well-known name of a service, "" when it has none.
+func BuiltinServiceName(proto uint8, port uint16) string { return flowServiceName(nil, proto, port) }
 
 // ── reverse DNS ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -211,6 +225,47 @@ func (s *FlowService) prefixes(list string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// namedPortExpr is port= when one of its values is a name of the owner's own (settings.flow.services): that name means its
+// protocol and port, not the port alone.  nil when no value is one.  The tree is what travels to the other nodes, so they need not
+// know the names.
+func (s *FlowService) namedPortExpr(val string) (*FlowExpr, error) {
+	own := s.config().Services
+	var kids []*FlowExpr
+	var rest []string
+	for _, e := range core.SplitList(val) {
+		found := false
+		for _, x := range own {
+			if !strings.EqualFold(x.Name, e) {
+				continue
+			}
+			proto, port, _, err := core.ParseFlowService(x.Service)
+			if err != nil {
+				continue
+			}
+			found = true
+			kids = append(kids, &FlowExpr{Op: "term", Term: &FlowFilter{Ports: []uint16{port}, Protos: []uint8{proto}}})
+		}
+		// a number, or a built-in name (also when the owner uses the same name for another service)
+		if _, err := parseFlowPorts(e); err == nil || !found {
+			rest = append(rest, e)
+		}
+	}
+	if len(kids) == 0 {
+		return nil, nil
+	}
+	if len(rest) > 0 {
+		ports, err := parseFlowPorts(strings.Join(rest, ","))
+		if err != nil {
+			return nil, err
+		}
+		kids = append(kids, &FlowExpr{Op: "term", Term: &FlowFilter{Ports: ports}})
+	}
+	if len(kids) == 1 {
+		return kids[0], nil
+	}
+	return &FlowExpr{Op: "or", Kids: kids}, nil
+}
+
 func parseFlowPorts(list string) ([]uint16, error) {
 	var out []uint16
 	for _, e := range core.SplitList(list) {
@@ -226,7 +281,7 @@ func parseFlowPorts(list string) ([]uint16, error) {
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("port %q: a number or a well-known service name", e)
+			return nil, fmt.Errorf("port %q: a number or a service name", e)
 		}
 	}
 	return out, nil
@@ -421,6 +476,15 @@ func (s *FlowService) parseFlowExpr(text string) (*FlowExpr, error) {
 			}
 			key, val = "host", t
 		}
+		if strings.EqualFold(key, "port") {
+			e, err := s.namedPortExpr(val)
+			if err != nil {
+				return nil, fmt.Errorf("filter: %v", err)
+			}
+			if e != nil {
+				return e, nil
+			}
+		}
 		var f FlowFilter
 		if err := s.filterTerm(&f, strings.ToLower(key), val); err != nil {
 			return nil, fmt.Errorf("filter: %v", err)
@@ -545,8 +609,19 @@ func (s *FlowService) ParseFlowQuery(v url.Values, series bool) (FlowQuery, erro
 		}
 	}
 	f := &q.Filter
+	var named []*FlowExpr
 	for _, key := range flowFilterKeys {
 		if val := v.Get(key); val != "" {
+			if key == "port" {
+				e, err := s.namedPortExpr(val)
+				if err != nil {
+					return q, err
+				}
+				if e != nil {
+					named = append(named, e)
+					continue
+				}
+			}
 			if err := s.filterTerm(f, key, val); err != nil {
 				return q, err
 			}
@@ -558,6 +633,15 @@ func (s *FlowService) ParseFlowQuery(v url.Values, series bool) (FlowQuery, erro
 			return q, err
 		}
 		f.Expr = e
+	}
+	if len(named) > 0 {
+		if f.Expr != nil {
+			named = append(named, f.Expr)
+		}
+		f.Expr = named[0]
+		if len(named) > 1 {
+			f.Expr = &FlowExpr{Op: "and", Kids: named}
+		}
 	}
 	liftVXLAN(f)
 	return q, q.Validate()
@@ -625,6 +709,10 @@ func (s *FlowService) dress(a *FlowAnswer, q FlowQuery) {
 	}
 	dns := s.Dns.names(addrs, 1500*time.Millisecond)
 	totalM := metricOfRow(a.Total, q.Metric)
+	own := map[string]string{}
+	for _, x := range s.config().Services {
+		own[x.Service] = x.Name
+	}
 	for i := range a.Rows {
 		r := &a.Rows[i]
 		names := map[string]string{}
@@ -659,13 +747,12 @@ func (s *FlowService) dress(a *FlowAnswer, q FlowQuery) {
 		}
 		if p, ok := r.Key["proto"]; ok {
 			n64, perr := strconv.ParseUint(p, 10, 8) // out of range or not a number: no name
-			n := int(n64)
 			if perr == nil {
 				names["proto"] = flowProtoName(uint8(n64))
 			}
-			if pt, ok := r.Key["port"]; ok && perr == nil && (n == 6 || n == 17) {
+			if pt, ok := r.Key["port"]; ok && perr == nil {
 				if pn, err := strconv.ParseUint(pt, 10, 16); err == nil {
-					if svc := flowServiceNames[uint16(pn)]; svc != "" {
+					if svc := flowServiceName(own, uint8(n64), uint16(pn)); svc != "" {
 						names["port"] = svc
 					}
 				}
@@ -719,7 +806,7 @@ var FlowReportProps = []core.McpProp{
 	{Name: "host", Typ: "string", Desc: "Only flows to or from these hosts: addresses, networks (10.1.0.0/16) or names, comma separated."},
 	{Name: "src", Typ: "string", Desc: "Only flows from these hosts or networks."},
 	{Name: "dst", Typ: "string", Desc: "Only flows to these hosts or networks."},
-	{Name: "port", Typ: "string", Desc: "Only this service port (either side): a number or a name (https, dns, ssh)."},
+	{Name: "port", Typ: "string", Desc: "Only this service port (either side): a number or a name (https, dns, ssh, or one defined in Settings)."},
 	{Name: "proto", Typ: "string", Desc: "Only this protocol: tcp, udp, icmp, gre, esp, ospf ... or a number."},
 	{Name: "interface", Typ: "string", Desc: "Only flows in or out of this interface index (ifIndex), usually together with exporter."},
 	{Name: "as", Typ: "string", Desc: "Only flows from or to this AS number."},

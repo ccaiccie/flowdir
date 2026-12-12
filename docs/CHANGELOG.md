@@ -1,5 +1,35 @@
 # Changelog
 
+## [v87] - 2026-12-12 — Your own service names
+
+### Added
+- Flows, grouped by service: double-click a **Name** cell (or press Enter on it) to name that protocol and port. Enter or clicking elsewhere saves, Esc cancels, an empty box goes back to the built-in name. Read-only users cannot.
+- Configure ▸ Settings ▸ General ▸ Flow ▸ **Service names**: the same list as a table.
+- The names are shared by the cluster (`settings.flow.services`), go before the built-in ones in Flows, `--flow-top` and the MCP flow tools, and work as `port=NAME` in the filter (that protocol and port only). `PUT /api/flow/services`.
+- A name is up to 32 letters, digits, `.`, `_`, `+` or `-`, and not only digits. At most 500.
+
+### Changed
+- A configuration that holds service names is refused by v86 and older (they reject unknown keys). Name services after every node runs v87. A configuration without names is written as before.
+
+### Verified
+- `gofmt -l .`, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0` vet and test, cross-compiles for linux amd64, arm64, arm, 386 and riscv64 (cgo off, so the PAM stub), `node --check`. New tests for saving, refusing bad entries, the CSRF check and the filter.
+- One real daemon with a PAM sign-in, NetFlow v5 test packets and headless Chromium (dark): naming by double-click, clearing, Esc, a refused name, the filter by name, editing in Settings, `--flow-top`.
+
+### Not verified
+- With two or more nodes, over MCP (including the hidden-words masking of names), as a read-only user, or in the light theme for the new editing box.
+
+## [v86] - 2026-12-12 — Services: port and name in separate columns
+
+### Changed
+- Flows, grouped by service: a service with no name showed its port twice (`42044 udp/42044`, `0 icmp/0`). The **Services** column now shows protocol and port only (`udp/42044`, `icmp/0`, `tcp/443`), and the name (`https`) has its own **Name** column, empty when there is none. The CSV has the same two columns; the chart's mouseover reads `tcp/443 https`.
+
+### Verified
+- `gofmt -l .`, `go build`, `go vet ./...`, `go test -race -count=1 ./...`, `CGO_ENABLED=0` vet and test, cross-compiles for linux amd64, arm64, arm, 386 and riscv64 (cgo off, so the PAM stub), `node --check`.
+- Headless Chromium, light and dark, with a mocked API: the two columns for two unnamed services and one named.
+
+### Not verified
+- Through a real PAM sign-in and against a live collector.
+
 ## [v85] - 2026-12-11 — Flows opens set from the address
 
 ### Added

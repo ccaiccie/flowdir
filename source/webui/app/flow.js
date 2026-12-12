@@ -109,6 +109,43 @@ VIEWS.flow = (() => {
     return h("span", { class: "qaddr", oncontextmenu: rowMenu(netToolMenu(a)) }, h("button", { type: "button", class: "qlink mono", title: "Only " + a + " (right-click: Ping, Traceroute, Scan, Lookup, Whois)", onclick: () => drill({ [filter || "host"]: a }) }, a), nm ? h("span", { class: "muted small qname2", title: nm }, nm) : null);
   }
   const svcName = (row) => (row.names && row.names.port) || row.group.port;
+  // a service is its protocol and port ("tcp/443"); in the report by service its name, if it has one, is a column of its own
+  const svcId = (row) => ((row.names || {}).proto || row.group.proto) + "/" + row.group.port;
+  // the Name cell of the report by service: double-click (or Enter) to name the service; Enter or leaving the box saves, Esc
+  // cancels, an empty box takes the name away.  naming outlives a redraw of the table.
+  let naming = null;
+  function nameCell(x) {
+    const id = svcId(x), nm = (x.names || {}).port || "";
+    if (state.session && state.session.read_only) return nm;
+    if (!naming || naming.id !== id) {
+      const start = () => { naming = { id, value: nm, was: nm, err: "" }; draw(lastR); };
+      return h("span", { class: "qsvcname", tabindex: "0", title: "Double-click to name", ondblclick: start, onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); start(); } } }, nm);
+    }
+    const mine = naming;
+    const done = () => { naming = null; draw(lastR); };
+    const save = async () => {
+      const name = mine.value.trim();
+      if (mine.busy || naming !== mine) return;
+      if (name === mine.was) { done(); return; }
+      mine.busy = true;
+      try {
+        const r = await api("PUT", "/api/flow/services", { service: id, name });
+        // the report on screen takes the new name at once (the built-in one when the name was taken away)
+        for (const row of (lastR && lastR.rows) || []) if (svcId(row) === id) row.names = { ...row.names, port: name || r.builtin || undefined };
+        if (naming === mine) done(); else draw(lastR);
+      } catch (e) {
+        mine.busy = false;
+        if (e.message !== "unauthenticated" && naming === mine) { mine.err = e.message; draw(lastR); }
+      }
+    };
+    const input = h("input", { type: "text", class: "qsvcin", value: mine.value, maxlength: "32", spellcheck: "false", autocomplete: "off", "aria-label": "Name of " + id,
+      oninput: () => { mine.value = input.value; mine.err = ""; if (input.nextSibling) input.nextSibling.remove(); },
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } else if (e.key === "Escape") { e.preventDefault(); done(); } },
+      // a redraw takes the box away, which is not leaving it
+      onblur: () => setTimeout(() => { if (input.isConnected && !mine.err) save(); }, 0) });
+    setTimeout(() => { if (input.isConnected) input.focus(); }, 0);
+    return h("span", {}, input, mine.err ? h("span", { class: "bad-text small" }, mine.err) : null);
+  }
   function label(row) {
     const g = row.group, n = row.names || {};
     switch (kept.by) {
@@ -117,7 +154,7 @@ VIEWS.flow = (() => {
       case "src": return addr(row, "src", "src");
       case "dst": return addr(row, "dst", "dst");
       case "flow": return h("span", {}, addr(row, "src", "src"), h("span", { class: "muted" }, " → "), addr(row, "dst", "dst"), h("span", { class: "muted small" }, "  " + (n.proto || g.proto) + "/" + svcName(row)));
-      case "service": return h("button", { type: "button", class: "qlink", title: "Only this service", onclick: () => drill({ port: g.port, proto: g.proto }) }, svcName(row) + " ", h("span", { class: "muted small" }, (n.proto || g.proto) + "/" + g.port));
+      case "service": return h("button", { type: "button", class: "qlink", title: "Only this service", onclick: () => drill({ port: g.port, proto: g.proto }) }, svcId(row));
       case "protocol": return h("button", { type: "button", class: "qlink", title: "Only this protocol", onclick: () => drill({ proto: g.proto }) }, n.proto || g.proto);
       case "exporter": return h("button", { type: "button", class: "qlink", title: "Only this exporter", onclick: () => drill({ exporter: g.exporter }) }, n.exporter || g.exporter, n.exporter ? h("span", { class: "muted small mono" }, " " + g.exporter) : null);
       case "interface": return h("button", { type: "button", class: "qlink", title: "Only this interface", onclick: () => drill({ exporter: g.exporter, interface: g.ifindex }) }, (n.exporter || g.exporter) + " ", h("span", { class: "muted small" }, (n.interface || "if " + g.ifindex) + " " + g.direction));
@@ -133,7 +170,7 @@ VIEWS.flow = (() => {
     switch (kept.by) {
       case "conversation": return g.a + " ↔ " + g.b;
       case "flow": return g.src + " → " + g.dst + " " + (n.proto || g.proto) + "/" + svcName(row);
-      case "service": return svcName(row) + " " + (n.proto || g.proto) + "/" + g.port;
+      case "service": return svcId(row) + (n.port ? " " + n.port : "");
       case "protocol": return n.proto || g.proto;
       case "exporter": return n.exporter || g.exporter;
       case "interface": return (n.exporter || g.exporter) + " " + (n.interface || "if " + g.ifindex) + " " + g.direction;
@@ -261,6 +298,7 @@ VIEWS.flow = (() => {
     const svcCell = (x) => h("button", { type: "button", class: "qlink", title: "Only this service", onclick: () => drill({ port: x.group.port, proto: x.group.proto }) }, svcText(x));
     const cols = kept.by === "conversation" ? [["Host A", (x) => addr(x, "a"), (x) => x.group.a], ["Host B", (x) => addr(x, "b"), (x) => x.group.b]]
       : kept.by === "flow" ? [["Source", (x) => addr(x, "src", "src"), (x) => x.group.src], ["Destination", (x) => addr(x, "dst", "dst"), (x) => x.group.dst], ["Service", svcCell, svcText, "qc-svc"]]
+      : kept.by === "service" ? [[byName, label, svcId, "qc-port"], ["Name", nameCell, (x) => (x.names || {}).port || ""]]
       : [[byName, label, labelText]];
     const csvRows = () => [[...cols.map((c) => c[0]), "Bytes", "Packets", "Flows", "Share (%)", "Average (bits/s)"],
       ...rows.map((x) => [...cols.map((c) => c[2](x)), x.bytes, x.packets, x.flows, csvNum(x.share_pct), csvNum(x.avg_bits_per_sec)])];

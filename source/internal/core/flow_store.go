@@ -52,6 +52,8 @@ type FlowConfig struct {
 	ChartHover *bool `json:"chart_hover,omitempty"`
 	// Saved are the Flow page's saved searches (flow_saved.go), shared by every user.
 	Saved []FlowSavedCfg `json:"saved,omitempty"`
+	// Services are the owner's own names for protocol/port pairs (flow_services.go); they go before the built-in ones.
+	Services []FlowServiceCfg `json:"services,omitempty"`
 	// Replicate keeps a copy of every node's closed minutes on the next node, so one node's history survives its loss.  Not built yet.
 }
 
@@ -85,6 +87,10 @@ func (c *FlowConfig) Clone() *FlowConfig {
 	d.Saved = append([]FlowSavedCfg(nil), c.Saved...)
 	if len(d.Saved) == 0 {
 		d.Saved = nil
+	}
+	d.Services = append([]FlowServiceCfg(nil), c.Services...)
+	if len(d.Services) == 0 {
+		d.Services = nil
 	}
 	return &d
 }
@@ -155,6 +161,9 @@ func (c *FlowConfig) Validate() error {
 	}
 	if c.MaxKeys < 0 || c.MinuteHours < 0 || c.HourDays < 0 || c.HourTopK < 0 || c.MaxKeys > 5000000 || c.HourTopK > 1000000 {
 		return fmt.Errorf("flow: a limit is out of range")
+	}
+	if err := validateFlowServices(c.Services); err != nil {
+		return err
 	}
 	return ValidateFlowSaved(c.Saved)
 }

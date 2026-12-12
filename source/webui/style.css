@@ -557,6 +557,9 @@ table.qflows th.qc-avg { width: 8.5rem; }
 table.qflows th.qc-pkts { width: 7rem; }
 table.qflows th.qc-flows { width: 6rem; }
 table.qflows th.qc-svc { width: 7.5rem; }
+table.qflows th.qc-port { width: 13rem; }
+table.qflows .qsvcname { display: block; min-height: 1.4em; cursor: text; }
+table.qflows .qsvcin { width: 100%; max-width: 16rem; }
 table.qflows td.qnamec { overflow: hidden; text-overflow: ellipsis; white-space: normal; }
 table.qflows td.qnamec .qaddr { max-width: 100%; }
 table.qflows td.qnamec .qaddr .qlink, table.qflows td.qnamec .qaddr .qname2 { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

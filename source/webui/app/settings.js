@@ -140,6 +140,7 @@ const FLOW_FIELDS = [
   { k: "flow_dir", l: "Storage folder", t: "text", hint: "This node only. Applied at restart." },
   { shared: true, k: "dir_max_percent", l: "Disk cap", unit: "%", t: "int", min: 1, max: 100, def: 90 },
   { shared: true, k: "mem_max_percent", l: "Memory cap", unit: "%", t: "int", min: 1, max: 100, def: 70, hint: "All of flowdir: rollups and reports." },
+  { shared: true, k: "services", l: "Service names", t: "rows", rows: "services", wide: true, hint: "Your names for ports in Flows." },
 ];
 const LLDP_FIELDS = [
   { shared: true, k: "lldp", l: "Run LLDP on every node", t: "bool" },
@@ -446,6 +447,15 @@ const ROW_TABLES = {
     cols: [{ name: "Name", ph: "core-sw1" }, { name: "Address", ph: "10.0.0.2, 10.9.0.0/16 or sw1.example.com" }, { name: "Accept", opts: ["yes", "no"] }],
     parse: (d) => [d.name || "", d.address || "", d.disabled ? "no" : "yes"],
     format: (c) => [{ name: c[0].trim(), address: c[1].trim(), ...(c[2] === "no" ? { disabled: true } : {}) }],
+    mark: (c) => !c[0].trim() || !c[1].trim(),
+    drop: (c) => !c[0].trim() && !c[1].trim(),
+  },
+  // Settings ▸ Flow: the owner's names for services (settings.flow.services)
+  services: {
+    key: "services", empty: "Only the built-in names.",
+    cols: [{ name: "Service", ph: "tcp/8443" }, { name: "Name", ph: "myapp" }],
+    parse: (d) => [d.service || "", d.name || ""],
+    format: (c) => [{ service: c[0].trim(), name: c[1].trim() }],
     mark: (c) => !c[0].trim() || !c[1].trim(),
     drop: (c) => !c[0].trim() && !c[1].trim(),
   },
@@ -1180,7 +1190,7 @@ const makeConfigView = (only) => {
     const lldp = fieldset(LLDP_FIELDS, { lldp: !!set.lldp });
     const topo = fieldset(TOPO_FIELDS, { topology_squares_above: set.topology_squares_above });
     const topoShared = () => { const n = topo.get().topology_squares_above; return n > 0 && n !== 36 ? { topology_squares_above: n } : {}; };
-    const flowSet = fieldset(FLOW_FIELDS, { flow_dir: cfg.flow_dir || "", dedupe: !set.flow || set.flow.dedupe !== false, chart_hover: !set.flow || set.flow.chart_hover !== false, dir_max_percent: (set.flow || {}).dir_max_percent || 90, mem_max_percent: (set.flow || {}).mem_max_percent || 70 });
+    const flowSet = fieldset(FLOW_FIELDS, { flow_dir: cfg.flow_dir || "", dedupe: !set.flow || set.flow.dedupe !== false, chart_hover: !set.flow || set.flow.chart_hover !== false, dir_max_percent: (set.flow || {}).dir_max_percent || 90, mem_max_percent: (set.flow || {}).mem_max_percent || 70, services: (set.flow || {}).services });
     // settings.flow has other fields (enabled, max_keys, ...) that this page has no boxes for: they are carried through as they were; the exporters
     // and an unticked dedupe box are written
     // the folder in use is the value shown, not an empty box: asked of the node being configured (a proxied call when another node is picked)
@@ -1196,11 +1206,11 @@ const makeConfigView = (only) => {
       } catch (_) { /* the box stays as it is */ }
     })();
     const flowShared = () => {
-      const exp = exporters.get().exporters || [];
-      if (!set.flow && flowSet.get().dedupe && flowSet.get().chart_hover && !exp.length && Number(flowSet.get().dir_max_percent) === 90 && Number(flowSet.get().mem_max_percent) === 70) return {};
-      const { dedupe, chart_hover: _h, exporters: _old, dir_max_percent: _d, mem_max_percent: _m, ...rest } = set.flow || {};
+      const exp = exporters.get().exporters || [], svc = flowSet.get().services || [];
+      if (!set.flow && !svc.length && flowSet.get().dedupe && flowSet.get().chart_hover && !exp.length && Number(flowSet.get().dir_max_percent) === 90 && Number(flowSet.get().mem_max_percent) === 70) return {};
+      const { dedupe, chart_hover: _h, exporters: _old, dir_max_percent: _d, mem_max_percent: _m, services: _s, ...rest } = set.flow || {};
       const fv = flowSet.get(), cap = (v, d = 90) => (Number(v) > 0 && Number(v) !== d ? Math.min(100, Math.floor(Number(v))) : 0);
-      return { flow: { ...rest, ...(cap(fv.dir_max_percent) ? { dir_max_percent: cap(fv.dir_max_percent) } : {}), ...(cap(fv.mem_max_percent, 70) ? { mem_max_percent: cap(fv.mem_max_percent, 70) } : {}), ...(exp.length ? { exporters: exp } : {}), ...(flowSet.get().dedupe ? {} : { dedupe: false }), ...(flowSet.get().chart_hover ? {} : { chart_hover: false }) } };
+      return { flow: { ...rest, ...(cap(fv.dir_max_percent) ? { dir_max_percent: cap(fv.dir_max_percent) } : {}), ...(cap(fv.mem_max_percent, 70) ? { mem_max_percent: cap(fv.mem_max_percent, 70) } : {}), ...(exp.length ? { exporters: exp } : {}), ...(svc.length ? { services: svc } : {}), ...(flowSet.get().dedupe ? {} : { dedupe: false }), ...(flowSet.get().chart_hover ? {} : { chart_hover: false }) } };
     };
     const priv = privacyForm(set.privacy);
     const privShared = () => { const p = priv.get(); return p ? { privacy: p } : {}; };

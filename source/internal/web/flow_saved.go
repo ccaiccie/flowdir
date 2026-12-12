@@ -45,36 +45,55 @@ func (w *WebServer) handleFlowSaved(rw http.ResponseWriter, r *http.Request, s *
 			}
 		}
 	}
-	// read, change, save; again when somebody else saved in between
+	var list []core.FlowSavedCfg
+	ok := w.changeFlow(rw, r, s, func(fc *core.FlowConfig) (note string, err error) {
+		list, note, err = core.ChangeFlowSaved(fc.Saved, req.Save, req.Rename, req.Delete)
+		fc.Saved = list
+		return note, err
+	})
+	if !ok {
+		return
+	}
+	if list == nil {
+		list = []core.FlowSavedCfg{}
+	}
+	core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "saved": list})
+}
+
+// changeFlow reads settings.flow, changes it and saves it, again when somebody else saved in between.  A change with no note is no
+// change and is not saved.  false: the error has been answered.
+func (w *WebServer) changeFlow(rw http.ResponseWriter, r *http.Request, s *Session, change func(*core.FlowConfig) (string, error)) bool {
 	for try := 0; ; try++ {
 		cur, _, err := w.Mg.LiveConfig()
 		if err != nil {
 			core.JsonError(rw, http.StatusInternalServerError, err.Error())
-			return
+			return false
 		}
 		base := core.ConfigBase(cur)
 		b, err := json.Marshal(cur)
 		if err != nil {
 			core.JsonError(rw, http.StatusInternalServerError, err.Error())
-			return
+			return false
 		}
 		dc := core.NewDaemonConfig()
 		if err := json.Unmarshal(b, dc); err != nil {
 			core.JsonError(rw, http.StatusInternalServerError, err.Error())
-			return
+			return false
 		}
 		if dc.Settings.Flow == nil {
 			dc.Settings.Flow = &core.FlowConfig{}
 		}
-		list, note, err := core.ChangeFlowSaved(dc.Settings.Flow.Saved, req.Save, req.Rename, req.Delete)
+		note, err := change(dc.Settings.Flow)
 		if err != nil {
-			core.JsonError(rw, http.StatusUnprocessableEntity, err.Error())
-			return
+			core.JsonError(rw, http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), "flow: "))
+			return false
 		}
-		dc.Settings.Flow.Saved = list
+		if note == "" {
+			return true
+		}
 		if err := dc.Validate(); err != nil {
 			core.JsonError(rw, http.StatusUnprocessableEntity, err.Error())
-			return
+			return false
 		}
 		err = w.Mg.PutConfigBase(dc, s.User, note, base)
 		if errors.Is(err, core.ErrConfigChanged) && try < 3 {
@@ -82,14 +101,10 @@ func (w *WebServer) handleFlowSaved(rw http.ResponseWriter, r *http.Request, s *
 		}
 		if err != nil {
 			core.JsonError(rw, http.StatusInternalServerError, err.Error())
-			return
+			return false
 		}
 		core.Infof("web: %q: %s (from %s)", s.User, note, core.ClientIP(r))
-		if list == nil {
-			list = []core.FlowSavedCfg{}
-		}
-		core.WriteJSON(rw, http.StatusOK, map[string]any{"ok": true, "saved": list})
-		return
+		return true
 	}
 }
 

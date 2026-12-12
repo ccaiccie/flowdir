@@ -533,6 +533,9 @@ func configSections(a, b *core.DaemonConfig) []Section {
 	} else if !reflect.DeepEqual(exportersOf(a.Settings.Flow), exportersOf(b.Settings.Flow)) {
 		out = append(out, Section{"Flow exporters", "changed"})
 	}
+	if !reflect.DeepEqual(serviceNames(a.Settings.Flow), serviceNames(b.Settings.Flow)) {
+		out = append(out, Section{"Flow service names", "changed"})
+	}
 	if f := changedFields(toMap(a.Settings), toMap(b.Settings), "snmp_communities", "snmp_contact"); len(f) > 0 {
 		out = append(out, Section{"Settings", named(f)})
 	}
@@ -631,6 +634,14 @@ func exportersOf(f *core.FlowConfig) []core.FlowExporterCfg {
 		return nil
 	}
 	return f.Exporters
+}
+
+// serviceNames is the list of service names of a flow configuration (nil when there is none).
+func serviceNames(f *core.FlowConfig) []core.FlowServiceCfg {
+	if f == nil {
+		return nil
+	}
+	return f.Services
 }
 
 // exporterNames lists the names of the exporters.
