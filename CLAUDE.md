@@ -3,7 +3,7 @@
 FlowDirector (`flowdir`) is a Go daemon: a clustered, highly available NetFlow/IPFIX/sFlow collector (`flow_*.go`; VXLAN is opened in `internal/flow/flow_vxlan.go`) with a
 built-in MCP server. Underneath is the Distributed Gateway Load Balancing Protocol (a VIP shared by an AGC and AFNs through
 per-node virtual MACs, plus anycast addresses over BGP/OSPF). The MCP endpoint (`/mcp`, its own HTTPS listener on every gateway
-address, port 443; the GUI is not served there) is read-only: `flow_top`, `flow_timeseries`, `flow_exporters`, `flow_status`,
+address, port 443; it serves the GUI too unless `web.gateway_gui` is false) is read-only: `flow_top`, `flow_timeseries`, `flow_exporters`, `flow_status`,
 `list_nodes`, `get_topology`, `get_host_stats` (`internal/mcp/mcphost.go`: every node's Monitor ▸ Host reading, gathered through `/api/proxy`). Flow packets are accepted only from the exporters in `settings.flow.exporters` (a name and an
 address, a network or a host name). This file is a
 standing instruction from the project owner so it doesn't need repeating each
@@ -167,7 +167,7 @@ kept for the same reason as the Go ones.
      SIGTERM and restart a node. Failures must stay ≈ 0 s for both a controller and
      a forwarder restart. (`ip netns` and bridges work; there is no `ping`.)
    - **Touched the MCP listeners (`mcplisten.go`, `noGatewayListener`, `settings.mcp_port`)?** One listener per gateway
-     address, bound with IP_FREEBIND, serving `/mcp` only; the GUI refuses connections that arrive on a gateway address;
+     address, bound with IP_FREEBIND, serving `/mcp`, and the GUI unless `web.gateway_gui` is false; the GUI's own port refuses connections that arrive on a gateway address;
      `mcpServing` (not the GUI) decides whether anycast addresses are carried. The sandbox can bind a non-local v4 address
      (`192.0.2.x`) but has no IPv6, so the v6 bind is not verified here; say so in the changelog.
    - **Touched anycast addresses (`anycast.go`, `GroupConfig.ExtraVIPs`)?** They are
