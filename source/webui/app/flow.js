@@ -507,7 +507,7 @@ VIEWS.flow = (() => {
       drag.attach(chartBox);
       flowPast.learn({ first: () => drag.first(() => (kept.range === "15m" ? Math.max(flowPast.oldest, flowPast.minutes()) : flowPast.oldest)) });   // a quarter of an hour needs the minutes
       const bar = h("div", { class: "toolbar qbar" },
-        rangeSel, drag.at, bySel, metricSel, refreshBtn, busyEl);
+        rangeSel, bySel, metricSel, refreshBtn, drag.at, busyEl);
       main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
       load();
       loadSaved();
