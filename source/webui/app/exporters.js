@@ -15,7 +15,8 @@ VIEWS.exporters = (() => {
   const RANGES = [["1h", "Last Hour"], ["1d", "Last Day"], ["7d", "Last Week"], ["30d", "Last Month"], ["custom", "Custom"]];
   const RANGE_WORDS = { "1h": "last hour", "1d": "last day", "7d": "last week", "30d": "last month", custom: "this range" };
   let box, bad, seq = 0, lastAt = 0;
-  let range = "1h", rangeBtns, fromIn, toIn, customRow, tilesEl, chartsEl, rep = null, repAt = 0, repSeq = 0;
+  let range = "1h", rangeBtns, fromIn, toIn, customRow, tilesEl, chartsEl, rep = null, repAt = 0, repSeq = 0, drag;
+  const SPAN = { "1h": 3600, "1d": 86400, "7d": 7 * 86400, "30d": 30 * 86400 };
   const count = (v) => (Number(v) || 0).toLocaleString();
   const ago = (u) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - u)); return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 172800 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
   const bits = (v) => (v >= 1e9 ? (v / 1e9).toFixed(2) + " Gb/s" : v >= 1e6 ? (v / 1e6).toFixed(v >= 1e8 ? 0 : 2) + " Mb/s" : v >= 1e3 ? (v / 1e3).toFixed(v >= 1e5 ? 0 : 1) + " kb/s" : Math.round(v) + " b/s");
@@ -71,8 +72,8 @@ VIEWS.exporters = (() => {
   function slots(all) {
     const tot = (all.series || []).find((x) => !x.group);
     const step = all.step_sec || 60, t0 = Math.floor(all.from / step) * step;
-    if (!tot || !(tot.points || []).length) return null;
-    const lastT = Math.max(...tot.points.map((p) => p.t)), ts = [];
+    if (!drag.moved() && (!tot || !(tot.points || []).length)) return null;
+    const lastT = drag.moved() ? all.to - step : Math.max(...tot.points.map((p) => p.t)), ts = [];   // (a past stretch is whole, with data or without)
     for (let t = t0, now = Date.now() / 1000; t <= lastT && t + step <= now; t += step) ts.push(t);
     return ts.length < 2 ? null : { ts, step, idx: new Map(ts.map((t, i) => [t, i])) };
   }
@@ -89,7 +90,7 @@ VIEWS.exporters = (() => {
     clear(tilesEl).append(
       stat("t1", "Exporters heard", count(byRows.length) + (byRows.length >= 50 ? "+" : ""), "of " + count(rows.length) + " known"),
       stat("t7", "Traffic", bits(tot.bytes * 8 / secs), "peak " + bits(peak)),
-      stat("t2", "Volume", bytes(tot.bytes), RANGE_WORDS[range] + " · " + count(tot.packets) + " packets"),
+      stat("t2", "Volume", bytes(tot.bytes), (drag.moved() ? "in this range" : RANGE_WORDS[range]) + " · " + count(tot.packets) + " packets"),
       stat("t5", "Flows", count(tot.flows), perSec(tot.flows / secs) + " on average"),
       stat(silent.length ? "t8" : "t6", "Silent", count(silent.length), silent.length ? "none for 10 min" : "all heard in 10 min", silent.map((e) => e.host || e.name || e.addr).join(", ")),
       stat("t4", "Busiest", top ? nameOf(top.group.exporter) : "–", top && by.total && by.total.bytes ? Math.round(top.bytes / by.total.bytes * 100) + "% of the traffic" : "", top ? nameOf(top.group.exporter) + " (" + top.group.exporter + ")" : ""));
@@ -115,14 +116,17 @@ VIEWS.exporters = (() => {
         const a = new Date(fromIn.value), b = new Date(toIn.value);
         if (isNaN(a) || isNaN(b) || a >= b) throw new Error("Pick a start that is before the end.");
         qs = "from=" + Math.floor(a / 1000) + "&to=" + Math.floor(b / 1000);
-      }
+      } else if (drag.moved()) qs = "from=" + drag.moved().from + "&to=" + drag.moved().to;
       const [a, b] = await Promise.all([api("GET", "/api/flow/report?" + qs + "&series=1"), api("GET", "/api/flow/report?" + qs + "&series=1&by=exporter&limit=50")]);
       if (my !== repSeq) return;
-      repAt = Date.now(); rep = { all: a.data, by: b.data }; drawReports();
+      repAt = Date.now();
+      if (!drag.draw()) return;   // not from under the pointer
+      rep = { all: a.data, by: b.data }; drawReports();
     } catch (e) { if (my === repSeq) { rep = null; clear(tilesEl); fail(clear(chartsEl))(e); } }
   }
   function setRange(r) {
     range = r;
+    drag.reset();
     for (const [id, b] of rangeBtns) b.setAttribute("aria-pressed", id === r ? "true" : "false");
     customRow.classList.toggle("hidden", r !== "custom");
     if (r === "custom" && !fromIn.value) {
@@ -152,7 +156,7 @@ VIEWS.exporters = (() => {
       .sort((a, b) => nm(a).localeCompare(nm(b), undefined, { numeric: true, sensitivity: "base" }) || String(a.addr).localeCompare(String(b.addr), undefined, { numeric: true }));
     if (!card) box.append(build());
     render();
-    if (rep) drawReports();   // the names and the silent count come from this list
+    if (rep && !drag.hold()) drawReports();   // the names and the silent count come from this list
   }
   async function load() {
     const my = ++seq;
@@ -163,7 +167,7 @@ VIEWS.exporters = (() => {
       clear(bad);
       draw((r.data && r.data.exporters) || []);
     } catch (e) { fail(bad)(e); }
-    if (range !== "custom" && Date.now() - repAt >= (range === "1h" ? 15000 : 60000)) loadReports();
+    if (range !== "custom" && !drag.moved() && !drag.hold() && Date.now() - repAt >= (range === "1h" ? 15000 : 60000)) loadReports();
   }
   return {
     mount(main) {
@@ -173,8 +177,11 @@ VIEWS.exporters = (() => {
       toIn = h("input", { type: "datetime-local", "aria-label": "To" });
       customRow = h("span", { class: "qcustom hidden" }, fromIn, " to ", toIn,
         h("button", { class: "btn", type: "button", onclick: loadReports }, "Apply"));
-      const bar = h("div", { class: "toolbar qbar" }, h("span", { class: "segs", role: "group", "aria-label": "Time range" }, [...rangeBtns.values()]), customRow);
-      tilesEl = h("div", { class: "qtiles" }); chartsEl = h("div", { class: "hostcharts" });
+      drag = dragRange({ secs: () => SPAN[range], custom: () => (range === "custom" ? [fromIn, toIn] : null), snap: (s) => flowPast.snap(s), load: loadReports, now: () => setRange(range) });
+      flowPast.learn(drag);
+      const bar = h("div", { class: "toolbar qbar" }, h("span", { class: "segs", role: "group", "aria-label": "Time range" }, [...rangeBtns.values()]), customRow, drag.at);
+      tilesEl = h("div", { class: "qtiles" }); chartsEl = h("div", { class: "hostcharts two" });
+      drag.attach(chartsEl);
       main.append(bad, bar, tilesEl, chartsEl, box);
       load();
       setRange(range);

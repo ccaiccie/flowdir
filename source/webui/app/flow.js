@@ -55,6 +55,8 @@ VIEWS.flow = (() => {
   const rateText = (v) => (kept.metric === "bytes" ? bits(v) : plain(v, rateUnit()));
   const rowId = (g) => JSON.stringify(Object.keys(g || {}).sort().map((k) => [k, g[k]]));
 
+  const SPAN = { "15m": 900, "1h": 3600, "6h": 6 * 3600, "1d": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400 };   // not All: it is all there is
+  let drag;   // the chart dragged through time (core.js)
   let tiles, chartBox, tableBox, rangeSel, metricSel, bySel, filterIn;
   let seq = 0, exporters = [], inflight = null, inflightKey = "", busyEl, busyText;
   let saved = [], savedBtn, saveBtn, savedMenu;   // the saved searches (settings.flow.saved, shared); the bookmark, the disk, the bookmark's list
@@ -186,10 +188,11 @@ VIEWS.flow = (() => {
     const step = r.step_sec || 60;
     const tot = (r.series || []).find((s) => !s.group);
     const t0 = Math.floor(r.from / step) * step;
-    if (!tot || !(tot.points || []).length) return h("div", { class: "empty" }, "No flows in this range.");
+    const past = drag.moved();   // a past stretch is whole: drawn to its last full time slot, with data or without
+    if (!past && (!tot || !(tot.points || []).length)) return h("div", { class: "empty" }, "No flows in this range.");
     // The axis ends at the last time slot that has data, and never on the slot still being filled (the current minute, hour …):
     // slots after the data, or half done, would draw as a fall to zero that never happened.
-    const lastT = Math.max(...tot.points.map((p) => p.t));
+    const lastT = past ? r.to - step : Math.max(...tot.points.map((p) => p.t));
     const ts = [];
     for (let t = t0, now = Date.now() / 1000; t <= lastT && t + step <= now; t += step) ts.push(t);
     if (ts.length < 2) return h("div", { class: "empty" }, "Not enough data yet to draw a chart.");
@@ -197,7 +200,7 @@ VIEWS.flow = (() => {
     const val = (p) => (kept.metric === "packets" ? p.packets : kept.metric === "flows" ? p.flows : p.bytes * 8) / step;
     const fill0 = () => new Array(ts.length).fill(0);
     const totalV = fill0();
-    for (const p of (tot.points || [])) { const i = idx.get(p.t); if (i != null) totalV[i] = val(p); }
+    for (const p of ((tot && tot.points) || [])) { const i = idx.get(p.t); if (i != null) totalV[i] = val(p); }
     const layers = rows.slice(0, TOP).map((row, k) => {
       const v = fill0();
       const s = (r.series || []).find((x) => x.group && rowId(x.group) === rowId(row.group));
@@ -217,6 +220,8 @@ VIEWS.flow = (() => {
       svg.append(sv("line", { class: "qgrid", x1: L, x2: W - R, y1: y(v), y2: y(v) }), sv("text", { class: "qax", x: L - 6, y: y(v) + 4, "text-anchor": "end" }, rateText(v)));
     }
     const long = r.to - r.from > 20 * 3600;
+    const times = chartWindow(svg, 0, H - B, W, B), lines = chartWindow(svg, L - 1, T - 3, pw + 2, ph + 6);   // what a drag moves
+    chartSpan(svg, SPAN[kept.range] ? ts[n - 1] - ts[0] : 0, pw);
     // Labels sit on round clock times (every 2 minutes, 10 minutes, 3 hours, a day …), at most eight, so the gap between neighbours is always the same.
     const NICE = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800].filter((v) => v >= step && v % step === 0);
     const iv = NICE.find((v) => (ts[n - 1] - ts[0]) / v <= 7) || NICE[NICE.length - 1] || step;
@@ -225,7 +230,7 @@ VIEWS.flow = (() => {
     if (tickAt.length < 2) tickAt = [0, n - 1];
     for (const i of tickAt) {
       const xi = x(i);
-      svg.append(sv("text", { class: "qax", x: xi, y: H - 8, "text-anchor": xi < L + 22 ? "start" : xi > W - R - 22 ? "end" : "middle" }, stamp(ts[i], long)));
+      times.append(sv("text", { class: "qax", x: xi, y: H - 8, "text-anchor": xi < L + 22 ? "start" : xi > W - R - 22 ? "end" : "middle" }, stamp(ts[i], long)));
     }
     // each layer is the band between the layers below it and itself
     let below = fill0();
@@ -234,7 +239,7 @@ VIEWS.flow = (() => {
       let d = "M" + x(0).toFixed(1) + "," + y(upper[0]).toFixed(1);
       for (let i = 1; i < n; i++) d += "L" + x(i).toFixed(1) + "," + y(upper[i]).toFixed(1);
       for (let i = n - 1; i >= 0; i--) d += "L" + x(i).toFixed(1) + "," + y(below[i]).toFixed(1);
-      svg.append(sv("path", { class: "qarea " + l.cls, d: d + "Z" }));
+      lines.append(sv("path", { class: "qarea " + l.cls, d: d + "Z" }));
       below = upper;
     }
     const cross = sv("line", { class: "qcross hidden", y1: T, y2: T + ph });
@@ -258,7 +263,7 @@ VIEWS.flow = (() => {
         tip.setAttribute("transform", `translate(${tx} ${T + 6})`); tip.classList.remove("hidden");
       },
       onmouseleave: () => { cross.classList.add("hidden"); tip.classList.add("hidden"); } });
-    if (hoverOn) svg.append(cross, hit, tip);   // Configure ▸ Settings ▸ General ▸ Flow ▸ Chart mouseover
+    svg.append(...(hoverOn ? [cross, hit, tip] : [sv("rect", { class: "qhit", x: L, y: T, width: pw, height: ph })]));   // Configure ▸ Settings ▸ General ▸ Flow ▸ Chart mouseover
     const csv = () => [["Time (UTC)", ...layers.map((l) => l.text + " (" + rateUnit() + ")"), "Total (" + rateUnit() + ")"],
       ...ts.map((t, i) => [csvIso(t), ...layers.map((l) => csvNum(l.v[i])), csvNum(top[i])])];
     return { svg, csv };
@@ -390,6 +395,7 @@ VIEWS.flow = (() => {
   }
   function openSaved(x) {
     kept.filter = x.filter || ""; kept.range = x.range || "15m"; kept.by = x.by || "conversation"; kept.metric = x.metric || "bytes";
+    drag.reset();
     filterIn.value = kept.filter; rangeSel.value = kept.range; bySel.value = kept.by; metricSel.value = kept.metric;
     load();
   }
@@ -425,7 +431,8 @@ VIEWS.flow = (() => {
 
   // load: a new one drops the one still running (typing a filter starts one at every pause; over a long range each can take a while)
   async function load(auto) {
-    const p = new URLSearchParams({ by: kept.by, metric: kept.metric, range: kept.range, limit: "20", series: "1" });
+    const past = drag.moved();
+    const p = new URLSearchParams({ by: kept.by, metric: kept.metric, ...(past ? { from: past.from, to: past.to } : { range: kept.range }), limit: "20", series: "1" });
     if (kept.filter.trim()) p.set("filter", kept.filter.trim());
     if (inflight && (auto || inflightKey === p.toString())) return;   // a refresh while one is out, or the same again: let it finish
     const my = ++seq;
@@ -443,6 +450,7 @@ VIEWS.flow = (() => {
       if (my !== seq) return;
       exporters = (ex.data && ex.data.exporters) || [];
       setBad("");
+      if (!drag.draw()) return;   // not from under the pointer
       draw(rep.data);
     } catch (e) {
       if (e.message === "unauthenticated" || e.name === "AbortError") return;
@@ -467,7 +475,7 @@ VIEWS.flow = (() => {
   return {
     mount(main) {
       exporters = [];
-      rangeSel = h("select", { "aria-label": "Time range", onchange: () => { kept.range = rangeSel.value; load(); } }, RANGES.map(([id, text]) => h("option", { value: id }, text)));
+      rangeSel = h("select", { "aria-label": "Time range", onchange: () => { kept.range = rangeSel.value; drag.reset(); load(); } }, RANGES.map(([id, text]) => h("option", { value: id }, text)));
       rangeSel.value = kept.range;
       metricSel = h("select", { "aria-label": "Measure", onchange: () => { kept.metric = metricSel.value; load(); } }, METRICS.map(([id, text]) => h("option", { value: id }, text)));
       metricSel.value = kept.metric;
@@ -487,7 +495,7 @@ VIEWS.flow = (() => {
         onclick: () => { if (savedMenu) closeSavedMenu(true); else openSavedMenu(); } }, mark);
       tiles = h("div", { class: "qtiles" }); chartBox = h("div", {}); tableBox = h("div", {});
       // the chart is drawn at the width it has, so its text stays the size of the page's text; drawn again when that width changes
-      if (window.ResizeObserver) { let tm = 0; new ResizeObserver(() => { clearTimeout(tm); tm = setTimeout(() => { if (lastR && Math.abs(chartBox.clientWidth - lastW) > 24) draw(lastR); }, 150); }).observe(chartBox); }
+      if (window.ResizeObserver) { let tm = 0; new ResizeObserver(() => { clearTimeout(tm); tm = setTimeout(() => { if (lastR && !drag.hold() && Math.abs(chartBox.clientWidth - lastW) > 24) draw(lastR); }, 150); }).observe(chartBox); }
       busyText = h("span", {});
       busyEl = h("span", { class: "qbusy", role: "status", hidden: true }, h("span", { class: "qspin", "aria-hidden": "true" }), busyText,
         h("button", { type: "button", class: "qstop", title: "Stop this report; what was shown before stays", "aria-label": "Stop report", onclick: stop }, "✕"));
@@ -495,8 +503,11 @@ VIEWS.flow = (() => {
       const again = sv("svg", { class: "qsave-ico qagain", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" },
         sv("path", { d: "M13.5 8a5.5 5.5 0 1 1-1.6-3.9" }), sv("path", { d: "M12.2 1.6v2.9h-2.9" }));
       const refreshBtn = h("button", { type: "button", class: "qsave qrefresh", title: "Report again for the newest", "aria-label": "Refresh", onclick: () => load() }, again);
+      drag = dragRange({ secs: () => SPAN[kept.range] || 0, snap: (s) => flowPast.snap(s), load: () => load(), now: () => load() });
+      drag.attach(chartBox);
+      flowPast.learn({ first: () => drag.first(() => (kept.range === "15m" ? Math.max(flowPast.oldest, flowPast.minutes()) : flowPast.oldest)) });   // a quarter of an hour needs the minutes
       const bar = h("div", { class: "toolbar qbar" },
-        rangeSel, bySel, metricSel, refreshBtn, busyEl);
+        rangeSel, drag.at, bySel, metricSel, refreshBtn, busyEl);
       main.append(bar, tiles, h("div", { class: "hosttables flowwide" }, chartBox, tableBox));
       load();
       loadSaved();
