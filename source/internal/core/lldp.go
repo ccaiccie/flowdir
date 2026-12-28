@@ -29,7 +29,7 @@ import (
 // there while flowdir has LLDP on.  The uninstaller reads it: with it, lldpd is stopped when flowdir goes.
 //
 // flowdir and dnsdir on one host share one lldpd, and dnsdir decides: while dnsdir is installed, flowdir neither starts nor
-// stops lldpd (the page says it is managed in AnyName) and drops its file; once dnsdir is removed, flowdir decides again
+// stops lldpd (the page says it is managed in DNSDirector) and drops its file; once dnsdir is removed, flowdir decides again
 // within a minute.
 
 const (

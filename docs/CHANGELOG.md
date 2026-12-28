@@ -1,5 +1,27 @@
 # Changelog
 
+## [v95] - 2026-12-28 — Product names, the short ones
+
+### Changed
+- The short names of DNSDirector, NTPDirector and NetworkDirector, and those written with a space, are gone too: every text says the one name.
+
+### Added
+- The sign-in window shakes when the name or the password is wrong, but not where the system asks for less motion.
+
+### Verified
+- `gofmt`, `go vet`, `go test ./...`, builds for linux/amd64, arm64, arm, 386 and riscv64, `node --check`, and the sign-in page in Chrome.
+
+## [v94] - 2026-12-28 — Product names
+
+### Changed
+- The products are called **DNSDirector**, **NTPDirector** and **NetworkDirector** everywhere, not by their longer names, older entries here included.
+
+### Removed
+- The line *Sign in with your system account* on the sign-in page.
+
+### Verified
+- `gofmt`, `go vet`, `go test ./...`, builds for linux/amd64, arm64, arm, 386 and riscv64, `node --check`, and the sign-in page in Chrome.
+
 ## [v93] - 2026-12-27 — No secrets in the change summaries
 
 ### Fixed
@@ -410,7 +432,7 @@ Not verified: the Flow page was not rendered (its data was not stubbed); the oth
   - For each node: CPU in use across all cores (`cpu_pct`), cores, load average, memory and swap, the busiest disk's I/O time, every filesystem and every interface. These are flowdir's own 10-second samples of `/proc`.
   - For each node, the average and peak of CPU and memory over `range` (15m, 1h, 6h, 1d, 7d or 30d; default 1h).
   - The answering node reads its own figures and asks each other reachable node for its own through `/api/proxy`, as the GUI's node picker does. Each node has 8 s to answer. A node that is down is `reachable: false`; one that does not answer has `error`.
-  - `now` at the top is the answering node's reading. It has the same shape as `get_host_stats` on the other directors, so MCP Network Director's driver reads it unchanged (its `device_resources`, from netdir v252).
+  - `now` at the top is the answering node's reading. It has the same shape as `get_host_stats` on the other directors, so NetworkDirector's driver reads it unchanged (its `device_resources`, from netdir v252).
   - Before, an MCP caller could not see CPU at all: `flow_status` gives the collector's own memory and disk against its caps, not the host's.
 - The tool takes no `node`, like every other tool: a `node` argument is still refused.
 - README, CLAUDE.md and the MCP help topic list it.
@@ -428,7 +450,7 @@ Not verified: the Flow page was not rendered (its data was not stubbed); the oth
   - One node: real `/proc` figures (2 cores, `cpu_pct` 0.3, memory 5.8 %, three filesystems, four interfaces).
   - Two nodes: each node answered for both, with itself as `this_node`.
   - With node 2 stopped, node 1 answered with node 2 as `reachable: false` and no reading.
-- MCP Network Director v252's `flowdir` driver, through its `devprobe -op resources`, read this node's answer, by default and with the option `node`.
+- NetworkDirector v252's `flowdir` driver, through its `devprobe -op resources`, read this node's answer, by default and with the option `node`.
 
 ### Not verified
 - Nodes on separate machines. Both test nodes ran on one host, so their figures were the same. Which node answered was shown by `this_node` and by stopping one.
@@ -665,7 +687,7 @@ Not verified: the Flow page was not rendered (its data was not stubbed); the oth
   
   A failure shows as plain red text. This is the same fix as FileDirector v121.
 - **The gateway's tooltip on Topology threw an error** whenever the node had a test result (which it has from the test that runs when a gateway starts), because `vmacLine` was defined nowhere. Now the tooltip ends with, for example, "Virtual MACs: test inconclusive (tested 19s ago) — …". A *NOT delivered* result is not repeated, because the status line already says it.
-- **Help text left from NTP Director:**
+- **Help text left from NTPDirector:**
   - Monitor ▸ Gateways said each node answers "NTP" on the address. It now says the node's MCP and web listener does, which is what the Service column shows.
   - The certificate help said the certificate is used for NTS (Configure ▸ NTP ▸ Security), a page flowdir does not have. It now says the MCP listener on each gateway address uses it.
 - In `clusternet.go`, a variable named `ntpUp` (from the same fork) is now `serviceUp`. Nothing behaves differently.
@@ -790,7 +812,7 @@ Not verified: the Flow page was not rendered (its data was not stubbed); the oth
 
 ### Changed
 
-- **README** rewritten in plainer words, with screenshots of the real GUI from `snaps/`. The screenshots use sample data (made-up hosts, `example.net` names). The old Network Director images in `snaps/` are gone.
+- **README** rewritten in plainer words, with screenshots of the real GUI from `snaps/`. The screenshots use sample data (made-up hosts, `example.net` names). The old NetworkDirector images in `snaps/` are gone.
 
 ## [v47] - 2026-11-21 — Flows: opens on the last 15 minutes
 
