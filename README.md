@@ -8,6 +8,70 @@ It's one Go program with nothing outside the standard library. Run it on a few m
 
 The screenshots in this README come from a test install with made-up hosts and `example.net` names.
 
+## Features
+
+### Collecting
+
+- **NetFlow v5 and v9, IPFIX and sFlow v5** on the shared addresses, so exporters keep their target when a node goes away. See [Flow collector](#flow-collector).
+- **Only listed exporters** are accepted: by address, network or host name.
+- **Sampling** is taken into account, and templates are shared between the nodes.
+- **Rollups per minute and per hour**, compressed, kept until the disk limit you set.
+
+### Reports
+
+- **Group by** conversation, flow, host, source, destination, service, protocol, exporter, interface, AS number, VXLAN segment or VXLAN tunnel.
+- **Bytes, packets or flows**, over 15 minutes up to everything on disk.
+- **Each flow counted once**, also when several exporters on its path report it.
+- **Click to drill down**, or write a filter with `AND`, `OR`, `NOT`, brackets and wildcards. Searches can be saved.
+- **Names**: DNS names of hosts, interface names the exporters send, and service names of your own.
+- **VXLAN**: the traffic inside the tunnels.
+- **The whole cluster adds up**: any node answers for all of them, and says which node did not answer.
+
+### Seeing who exports
+
+- **Monitor ▸ Exporters**: traffic, format, sampling rate and last-heard time of each one, and which have gone silent.
+- **Topology**: every exporter on the gateway that hears it. See [A look around the GUI](#a-look-around-the-gui).
+
+### Alerts
+
+- **State of the nodes**: gateways, certificates, backups, CPU, memory and disk.
+- **Webhook**, acknowledge, silence, and repeats while an alert is open.
+
+### High availability
+
+- **One shared address** (IPv4, IPv6 or both) served by every node, so exporters and assistants keep the same address when a node fails or restarts. See [How it works](#how-it-works).
+- **Load spread over the nodes**, with virtual MAC addresses or the nodes' own. Nodes find each other by multicast or a unicast list.
+- **Anycast addresses** announced over BGP (with BFD) or OSPF, and withdrawn by a node that cannot answer. See [Anycast addresses, BGP and OSPF](#anycast-addresses-bgp-and-ospf).
+- **Pause a node** for maintenance; the others take over first.
+
+### Running the cluster
+
+- **Managed from any node**: shared settings and certificates are copied to all of them. See [Clustering](#clustering).
+- **Automatic failover** of the primary role with three or more members.
+- **Updates one node at a time**, uploaded or fetched from GitHub. The first node has to run well before the rest follow, and a failed update is rolled back.
+- **Configuration history**: every change is saved, and can be compared, restored and downloaded.
+- **Scheduler** for backups, pauses, restarts, updates and commands of your own.
+- **Backups of the nodes** over SFTP, to your servers or to each other.
+- **DNS registration** of the nodes and gateways by signed dynamic updates. See [DNS registration](#dns-registration).
+
+### Managing it
+
+- **Web GUI** on every node and on the shared addresses, where one sign-in holds on all nodes, in light, dark or automatic colours, with help for every page and field.
+- **Command line** for the same jobs.
+- **Sign-in** with system accounts, LDAP or Active Directory, Google, Microsoft or any OpenID Connect provider, with read-only accounts and a lockout after failed attempts.
+- **Certificates**: install your own, create a request, or start with the self-signed one.
+- **Node charts, packet capture and log**: on one node or the whole cluster. Captures open in Wireshark.
+- **Network tools** in the right-click menus: ping, traceroute, lookup, scan and whois.
+- **Monitoring by others**: Prometheus metrics, SNMP, syslog forwarding and LLDP.
+- **Troubleshooting bundle** in one download.
+
+### AI assistants (MCP)
+
+- **Ask who talks to whom** over [MCP](https://modelcontextprotocol.io): top reports, traffic over time and the exporters. Read-only. See [MCP tools](#mcp-tools).
+- **Access by address or key**, with an expiry date if you like.
+- **Privacy levels** hide addresses, AS numbers, serial numbers and words of your own from an assistant. See [Privacy levels](#privacy-levels).
+- **Usage**: who asked what, how often and how much. See [MCP usage](#mcp-usage).
+
 ## What it does
 
 Several nodes share a virtual IP (the gateway's **VIP**). They pick a controller among themselves and spread clients across all the nodes, so a node can fail or restart and your exporters and your assistant keep the same address. If you'd rather have every site export to its nearest node, a gateway can also announce extra addresses to your routers over BGP or OSPF, through FRR. A node pulls those addresses back when it can't answer.
@@ -20,6 +84,7 @@ The MCP endpoint is read-only. Callers get in by address list or bearer key, the
 
 ## Contents
 
+- [Features](#features)
 - [Status](#status)
 - [A look around the GUI](#a-look-around-the-gui)
 - [How it works](#how-it-works)
